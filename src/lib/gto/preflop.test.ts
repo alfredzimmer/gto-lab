@@ -6,9 +6,7 @@ import {
   contributions,
   describeLine,
   fmt,
-  opponentsReach,
   toCallAt,
-  UNREACHED,
   indexTree,
   preflopGrid,
   reachAlong,
@@ -108,11 +106,51 @@ describe("review regressions", () => {
       expect(stateAt(tree, spot.path.split(" ")).kind).toBe("flop");
   });
 
-  test("nodes the opponents never reach are detected", () => {
-    const dead = ["UTG:f", "HJ:f", "CO:r2.5", "BTN:c", "SB:r12.5", "CO:f"];
-    expect(opponentsReach(tree, dead, "BTN")).toBeLessThan(UNREACHED);
-    const live = [...folds(3), "BTN:r2.5", "SB:f"];
-    expect(opponentsReach(tree, live, "BB")).toBeGreaterThan(0.01);
+  test("untrained nodes are flagged by the solver export", () => {
+    const dead = stateAt(tree, [
+      "UTG:f",
+      "HJ:f",
+      "CO:r2.5",
+      "BTN:c",
+      "SB:r12.5",
+      "CO:f",
+    ]);
+    expect(
+      dead.kind === "decision" && !dead.node.trained && dead.node.rare,
+    ).toBe(true);
+    const live = stateAt(tree, [...folds(3), "BTN:r2.5", "SB:f"]);
+    expect(
+      live.kind === "decision" && live.node.trained && !live.node.rare,
+    ).toBe(true);
+    // every untrained node is exactly uniform; every uniform node is flagged
+    for (const n of data.nodes) {
+      const uniform = n.strategy.every((row) =>
+        row.every((v) => Math.abs(v - 1 / n.actions.length) < 1e-3),
+      );
+      expect(uniform).toBe(!n.trained);
+    }
+  });
+
+  test("fold-outs come from the export, never guessed", () => {
+    // HJ still has to act here, so this is not a fold-out
+    expect(stateAt(tree, ["UTG:r2.5", "HJ:c", "CO:r10", "UTG:f"]).kind).toBe(
+      "decision",
+    );
+    for (const f of data.folds) {
+      expect(stateAt(tree, f.path.split(" ").filter(Boolean))).toEqual({
+        kind: "won",
+        winner: f.winner,
+      });
+    }
+    expect(stateAt(tree, ["UTG:x"]).kind).toBe("unknown");
+  });
+
+  test("class order is enforced", () => {
+    const swapped = {
+      ...data,
+      classes: [data.classes[1], data.classes[0], ...data.classes.slice(2)],
+    };
+    expect(() => indexTree(swapped)).toThrow(/class order/);
   });
 
   test("sizes keep two decimals and to-call is shared", () => {
@@ -120,7 +158,8 @@ describe("review regressions", () => {
     expect(fmt(20.7)).toBe("20.7");
     expect(fmt(100)).toBe("100");
     expect(fmt(2.5)).toBe("2.5");
-    const root = stateAt(tree, []);
-    if (root.kind === "decision") expect(toCallAt(tree, [], root.node)).toBe(0);
+    const sb = stateAt(tree, folds(4));
+    if (sb.kind === "decision")
+      expect(toCallAt(tree, folds(4), sb.node)).toBe(0.5);
   });
 });

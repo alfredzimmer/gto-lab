@@ -59,6 +59,9 @@ export interface HandClass {
   kind: "pair" | "suited" | "offsuit";
 }
 
+/** Combos per hand-class kind before any card removal. */
+export const COMBOS_PER_KIND = { pair: 6, suited: 4, offsuit: 12 } as const;
+
 export function handClasses(): HandClass[] {
   const out: HandClass[] = [];
   for (let row = 0; row < 13; row++) {

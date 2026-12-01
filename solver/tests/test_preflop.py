@@ -140,3 +140,19 @@ def test_exported_spot_feeds_postflop_solver():
     )
     solver.run(200)
     assert solver.exploitability()["pct_pot"] < 0.5
+
+
+def test_web_export_is_in_sync():
+    """public/data/preflop-6max.json must be the export of the checked-in
+    solution (re-run scripts/export_preflop_web.py after a re-solve)."""
+    import importlib.util
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).parents[1]
+    spec = importlib.util.spec_from_file_location("export_web", root / "scripts/export_preflop_web.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    expected = mod.web_payload(json.loads((root / "poker_solver/preflop/preflop_6max.json").read_text()))
+    actual = json.loads((root.parent / "public/data/preflop-6max.json").read_text())
+    assert actual == expected

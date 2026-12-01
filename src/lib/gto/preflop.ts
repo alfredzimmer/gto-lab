@@ -9,15 +9,26 @@
  */
 
 import {
+  COMBOS_PER_KIND,
   type RangeCell,
   type RangeGrid as RangeGridData,
   handClasses,
 } from "./ranges";
 
+const CLASSES = handClasses();
+const CLASS_COMBOS = CLASSES.map((c) => COMBOS_PER_KIND[c.kind]);
+
 export interface PreflopNode {
   path: string;
   position: string;
   actions: string[];
+  /**
+   * false when no opponent ever reaches the node: the solver never updated
+   * it and `strategy` is the uniform placeholder, not solved play
+   */
+  trained: boolean;
+  /** some player takes this line with < 0.01% of hands (noisier strategy) */
+  rare: boolean;
   /** strategy[action][class], classes in 13x13 grid order (A..2) */
   strategy: number[][];
 }
@@ -44,12 +55,15 @@ export interface PreflopData {
   nashConvBB: number;
   nodes: PreflopNode[];
   spots: PreflopSpot[];
+  /** every line that ends with everyone else folding, and who wins it */
+  folds: { path: string; winner: string }[];
 }
 
 export interface PreflopTree {
   data: PreflopData;
   nodes: Map<string, PreflopNode>;
   spots: Map<string, PreflopSpot>;
+  folds: Map<string, string>;
 }
 
 export const DATA_URL = "/data/preflop-6max.json";
@@ -58,10 +72,20 @@ export const DATA_URL = "/data/preflop-6max.json";
 export const IN_RANGE = 0.005;
 
 export function indexTree(data: PreflopData): PreflopTree {
+  // Strategy column i is read as grid class i everywhere; refuse data whose
+  // class order differs instead of showing every hand's neighbour.
+  const labels = CLASSES.map((c) => c.label);
+  if (
+    data.classes.length !== 169 ||
+    data.classes.some((c, i) => c !== labels[i])
+  ) {
+    throw new Error("preflop data: hand-class order does not match the grid");
+  }
   return {
     data,
     nodes: new Map(data.nodes.map((n) => [n.path, n])),
     spots: new Map(data.spots.map((s) => [s.path, s])),
+    folds: new Map(data.folds.map((f) => [f.path, f.winner])),
   };
 }
 
@@ -104,6 +128,8 @@ export function stateAt(tree: PreflopTree, tokens: string[]): PreflopState {
   if (node) return { kind: "decision", node };
   const spot = tree.spots.get(path);
   if (spot) return { kind: "flop", spot };
+  const winner = tree.folds.get(path);
+  if (winner) return { kind: "won", winner };
   const last = tokens[tokens.length - 1] ?? "";
   const contrib = contributions(tree, tokens);
   if (
@@ -112,16 +138,8 @@ export function stateAt(tree: PreflopTree, tokens: string[]): PreflopState {
   ) {
     return { kind: "allin" };
   }
-  // Only a fold can end the hand without a node or spot; never guess a
-  // winner after a call.
-  if (!last.endsWith(":f")) return { kind: "unknown" };
-  // Everyone else folded: the last aggressor (or the big blind) wins.
-  let winner = tree.data.positions[tree.data.positions.length - 1];
-  for (const t of tokens) {
-    const [pos, act] = t.split(":");
-    if (act[0] === "r" || act[0] === "a") winner = pos;
-  }
-  return { kind: "won", winner };
+  // Never guess an outcome the export doesn't list.
+  return { kind: "unknown" };
 }
 
 /** Each position's per-class weight (own action probabilities) along `tokens`. */
@@ -142,9 +160,6 @@ export function reachAlong(
   return reach;
 }
 
-const COMBOS = { pair: 6, suited: 4, offsuit: 12 } as const;
-const CLASS_COMBOS = handClasses().map((c) => COMBOS[c.kind]);
-
 /** Fraction of all deals in which `pos` plays along `tokens` (own actions only). */
 function massOf(reach: number[]): number {
   let m = 0;
@@ -152,39 +167,21 @@ function massOf(reach: number[]): number {
   return m / 1326;
 }
 
-/**
- * How often the opponents of the player to act take this line. When it is
- * ~0 the solver never visited the node, so its strategy is the untrained
- * uniform mix and must not be shown as solved play.
- */
-export function opponentsReach(
+/** How often the whole line happens (all players' actions), as a fraction of deals. */
+export function lineFrequency(
   tree: PreflopTree,
   tokens: string[],
-  actor: string,
+  reach = reachAlong(tree, tokens),
 ): number {
-  const reach = reachAlong(tree, tokens);
-  let p = 1;
-  for (const pos of tree.data.positions)
-    if (pos !== actor) p *= massOf(reach[pos]);
-  return p;
-}
-
-/** Below this, a line counts as never played. */
-export const UNREACHED = 1e-6;
-
-/** How often the whole line happens (all players' actions), as a fraction of deals. */
-export function lineFrequency(tree: PreflopTree, tokens: string[]): number {
-  const reach = reachAlong(tree, tokens);
   return tree.data.positions.reduce((p, pos) => p * massOf(reach[pos]), 1);
 }
 
-/** Chips the player to act must add to call (0 before anyone opens). */
+/** Chips the player to act must add to match the biggest bet so far. */
 export function toCallAt(
   tree: PreflopTree,
   tokens: string[],
   node: PreflopNode,
 ): number {
-  if (!isOpened(tokens)) return 0;
   const contrib = contributions(tree, tokens);
   return Math.max(...Object.values(contrib)) - (contrib[node.position] ?? 0);
 }
@@ -198,12 +195,13 @@ export function preflopGrid(
   tree: PreflopTree,
   tokens: string[],
   node: PreflopNode,
+  allReach = reachAlong(tree, tokens),
 ): RangeGridData & { rangePct: number } {
-  const reach = reachAlong(tree, tokens)[node.position];
+  const reach = allReach[node.position];
   const aggregate = new Array(node.actions.length).fill(0);
   let weight = 0;
-  const cells: RangeCell[] = handClasses().map((cls, i) => {
-    const combos = COMBOS[cls.kind];
+  const cells: RangeCell[] = CLASSES.map((cls, i) => {
+    const combos = CLASS_COMBOS[i];
     const inRange = reach[i] >= IN_RANGE;
     const probs = inRange
       ? node.actions.map((_, k) => node.strategy[k][i])
@@ -252,11 +250,6 @@ export function describeLine(tokens: string[]): string {
     }
   });
   return parts.length ? parts.join(" · ") : "Unopened";
-}
-
-/** Whether anyone has raised yet (before that there is nothing to call). */
-export function isOpened(tokens: string[]): boolean {
-  return tokens.some((t) => /:[ra]/.test(t));
 }
 
 export function actionLabels(
