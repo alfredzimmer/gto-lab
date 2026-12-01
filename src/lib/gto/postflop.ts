@@ -8,6 +8,7 @@
  * the actor's total chips in on this street.
  */
 
+import { fmt } from "./format";
 import { handClasses } from "./ranges";
 
 export interface PostflopIndexEntry {
@@ -36,6 +37,7 @@ export interface PostflopSolution {
     stack: number;
   };
   flop: string;
+  bet_tree: BetTree;
   iterations: number;
   exploitability_pct_pot: number;
   ev: number[];
@@ -44,6 +46,34 @@ export interface PostflopSolution {
   /** per player, starting range weight of each hand */
   weights: number[][];
   nodes: PostflopNode[];
+}
+
+export interface BetTree {
+  streets: Record<
+    string,
+    { bets: number[]; raises: number[]; bet_all_in?: boolean }
+  >;
+  max_raises: number;
+}
+
+/** e.g. "flop 33% / 75%, turn 66%, river 75%; 1 raise per street (3× or all-in)". */
+export function describeBetTree(bt: BetTree): string {
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const streets = ["flop", "turn", "river"]
+    .filter((st) => bt.streets[st])
+    .map((st) => {
+      const s = bt.streets[st];
+      const sizes = [...s.bets.map(pct), ...(s.bet_all_in ? ["all-in"] : [])];
+      return `${st} ${sizes.join(" / ")}`;
+    });
+  const raiseSizes = [
+    ...new Set(Object.values(bt.streets).flatMap((s) => s.raises)),
+  ]
+    .map((m) => `${m}×`)
+    .concat("all-in")
+    .join(" or ");
+  const n = bt.max_raises;
+  return `${streets.join(", ")}; ${n} raise${n === 1 ? "" : "s"} per street (${raiseSizes})`;
 }
 
 export interface IndexedSolution {
@@ -127,10 +157,6 @@ export function reachAlong(
     for (let h = 0; h < r.length; h++) r[h] *= row[h];
   }
   return reach;
-}
-
-export function fmt(x: number): string {
-  return x.toFixed(2).replace(/\.?0+$/, "");
 }
 
 export interface ActionInfo {
@@ -292,3 +318,5 @@ export function postflopGrid(
     totalCombos: total,
   };
 }
+
+export { fmt };

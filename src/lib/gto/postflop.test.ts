@@ -2,6 +2,7 @@ import {
   type PostflopSolution,
   actionInfo,
   classOf,
+  describeBetTree,
   displayCombo,
   indexSolution,
   postflopGrid,
@@ -22,6 +23,7 @@ const sol: PostflopSolution = {
     stack: 97.5,
   },
   flop: "Kh7d2c",
+  bet_tree: { streets: {}, max_raises: 1 },
   iterations: 150,
   exploitability_pct_pot: 1.9,
   ev: [-1, 1],
@@ -125,5 +127,22 @@ describe("postflop study data", () => {
     expect(k43?.combos[0].cards).toBe("4c3c");
     expect(g.totalCombos).toBeCloseTo(1);
     expect(g.aggregate).toEqual([0.5, 0.5, 0, 0]);
+  });
+});
+
+describe("bet tree description", () => {
+  test("reads the solution's own tree", () => {
+    expect(
+      describeBetTree({
+        streets: {
+          flop: { bets: [0.33, 0.75], raises: [3], bet_all_in: false },
+          turn: { bets: [0.66], raises: [3], bet_all_in: false },
+          river: { bets: [0.75], raises: [3], bet_all_in: false },
+        },
+        max_raises: 1,
+      }),
+    ).toBe(
+      "flop 33% / 75%, turn 66%, river 75%; 1 raise per street (3× or all-in)",
+    );
   });
 });
