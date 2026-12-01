@@ -4,7 +4,9 @@
 pub mod api;
 pub mod cards;
 pub mod equity;
+pub mod iso;
 pub mod solver;
+pub mod store;
 pub mod tree;
 
 #[cfg(feature = "wasm")]

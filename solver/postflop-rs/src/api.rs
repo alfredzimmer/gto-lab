@@ -20,6 +20,16 @@ pub struct Spec {
     #[serde(default = "default_every")]
     pub report_every: u32,
     pub target_pct_pot: Option<f64>,
+    /// Store regrets and strategy sums as 16-bit integers (half the memory).
+    #[serde(default)]
+    pub compress: bool,
+    /// Solve each class of suit-isomorphic dealt cards once (default on).
+    #[serde(default = "default_true")]
+    pub isomorphism: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_every() -> u32 {
@@ -49,6 +59,8 @@ pub struct TreeStats {
     pub decision: usize,
     pub chance: usize,
     pub terminal: usize,
+    /// Bytes of regret + strategy-sum storage (the bulk of solver memory).
+    pub storage_bytes: usize,
 }
 
 #[derive(Serialize)]
@@ -63,19 +75,20 @@ struct Output<'a> {
     tree: TreeStats,
 }
 
-fn count(node: &Node, s: &mut TreeStats) {
+fn count(node: &Node, s: &mut TreeStats, hands: [usize; 2], bytes_per_cell: usize) {
     match node {
         Node::Terminal { .. } => s.terminal += 1,
         Node::Chance { children, .. } => {
             s.chance += 1;
             for (_, c) in children {
-                count(c, s);
+                count(c, s, hands, bytes_per_cell);
             }
         }
-        Node::Decision { children, .. } => {
+        Node::Decision { children, player, actions, .. } => {
             s.decision += 1;
+            s.storage_bytes += 2 * bytes_per_cell * actions.len() * hands[*player];
             for c in children {
-                count(c, s);
+                count(c, s, hands, bytes_per_cell);
             }
         }
     }
@@ -84,7 +97,7 @@ fn count(node: &Node, s: &mut TreeStats) {
 fn collect(node: &Node, out: &mut Vec<NodeOut>, hands: [usize; 2]) {
     if let Node::Decision { player, actions, children, strat, path, .. } = node {
         let h = hands[*player];
-        let sigma = Solver::average_strategy(strat, actions.len(), h);
+        let sigma = Solver::average_strategy(&strat.load(), actions.len(), h);
         out.push(NodeOut {
             path: path.clone(),
             player: *player,
@@ -121,11 +134,18 @@ impl Session {
                 return Err(format!("bet_tree has no \"{street}\" entry, which this board reaches"));
             }
         }
-        let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len() }
+        // Only swaps that also fix the starting board: the history before a
+        // chance node is symmetric only under those.
+        let swaps: Vec<[u8; 2]> = crate::iso::range_swaps([&spec.oop, &spec.ip])
+            .into_iter()
+            .filter(|&sw| spec.isomorphism && crate::iso::fixes_board(sw, &board))
+            .collect();
+        let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len(), swaps: &swaps }
             .build(&board);
+        let solver = Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root, &swaps, spec.compress)?;
         let mut stats = TreeStats::default();
-        count(&root, &mut stats);
-        let solver = Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root)?;
+        let hands = [solver.hands[0].len(), solver.hands[1].len()];
+        count(&solver.root, &mut stats, hands, if spec.compress { 2 } else { 4 });
         Ok(Session { spec, solver, stats, trace: Vec::new(), br: [0.0; 2], done: false })
     }
 

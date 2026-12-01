@@ -44,9 +44,15 @@ def solve(
     report_every: int = 25,
     target_pct_pot: float | None = None,
     verbose: bool = False,
+    compress: bool = False,
+    isomorphism: bool = True,
 ) -> dict:
     """Solve a spot natively. Returns the parsed output JSON: exploitability
-    trace, EVs, hand lists and starting-street strategies."""
+    trace, EVs, hand lists and starting-street strategies.
+
+    `compress` stores regrets and strategy sums as 16-bit integers: half the
+    memory, slightly noisier early iterations, same convergence.
+    `isomorphism` solves each class of suit-isomorphic dealt cards once."""
     if not available():
         raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
     _check_fresh()
@@ -60,6 +66,8 @@ def solve(
         "iterations": iterations,
         "report_every": report_every,
         "target_pct_pot": target_pct_pot,
+        "compress": compress,
+        "isomorphism": isomorphism,
     }
     with tempfile.TemporaryDirectory() as d:
         spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"

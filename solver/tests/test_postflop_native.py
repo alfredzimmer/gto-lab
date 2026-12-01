@@ -89,6 +89,28 @@ def test_native_matches_reference_on_all_in_runout_flop():
     assert rs["exploitability"][-1]["bb"] == pytest.approx(py.exploitability()["bb"], abs=2e-3)
 
 
+def test_suit_isomorphism_matches_solving_every_card():
+    # Hearts and clubs on board: diamonds and spades are interchangeable, so
+    # one river card of each such pair is solved and reused for the other.
+    ranges = (parse_range(OOP), parse_range(IP))
+    on = native.solve("Kh9h5c2c", ranges, 10, 45, 40, report_every=40)
+    off = native.solve("Kh9h5c2c", ranges, 10, 45, 40, report_every=40, isomorphism=False)
+    assert on["tree"]["decision"] < off["tree"]["decision"]  # fewer rivers solved
+    assert [n["path"] for n in on["nodes"]] == [n["path"] for n in off["nodes"]]
+    for a, b in zip(on["nodes"], off["nodes"]):
+        np.testing.assert_allclose(a["strategy"], b["strategy"], atol=1e-4)
+    np.testing.assert_allclose(on["ev"], off["ev"], atol=1e-5)
+
+
+def test_native_compressed_storage_converges():
+    ranges = (parse_range(OOP), parse_range(IP))
+    rs = native.solve(
+        "Kh9d5c2s", ranges, 10, 45, 300, report_every=50, target_pct_pot=0.3, compress=True
+    )
+    assert rs["exploitability"][-1]["pct_pot"] <= 0.3
+    assert sum(rs["ev"]) == pytest.approx(0.0, abs=1e-3)
+
+
 def test_native_turn_converges():
     ranges = (parse_range(OOP), parse_range(IP))
     rs = native.solve("Kh9d5c2s", ranges, 10, 45, 300, report_every=50, target_pct_pot=0.2)

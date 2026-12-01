@@ -6,6 +6,9 @@
 //! - showdowns use an O(H) two-pointer sweep over hands sorted by strength
 //!   with a 52-entry per-card blocker sum, instead of (52, H) prefix sums;
 //! - chance-node children are traversed in parallel (rayon);
+//! - a dealt card that is a suit-swapped copy of another is not solved;
+//!   its values are read from the other child with hands relabelled
+//!   (see iso.rs);
 //! - regrets and strategy sums are stored as f32.
 
 #[cfg(feature = "parallel")]
@@ -13,6 +16,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 
 use crate::cards::{combos, strength};
+use crate::store::Store;
 use crate::tree::Node;
 
 // Same schedule as poker_solver/postflop/solver.py::dcfr_discount.
@@ -86,17 +90,26 @@ pub struct Solver {
     pub root: Node,
     pub iterations: u32,
     norm: f64,
+    /// Per suit swap (same order as the tree builder's), per player: hand
+    /// index -> index of the swapped hand.
+    hand_perm: Vec<[Vec<u32>; 2]>,
+    compress: bool,
 }
 
 fn regret_match(r: &[f32], n_actions: usize, h: usize) -> Vec<f32> {
-    let mut out = vec![0f32; r.len()];
-    for i in 0..h {
-        let mut total = 0f32;
-        for k in 0..n_actions {
-            total += r[k * h + i].max(0.0);
+    // Action-major passes over contiguous rows (vectorizes; the old
+    // hand-major loop strided by `h`).
+    let mut out: Vec<f32> = r.iter().map(|&x| x.max(0.0)).collect();
+    let mut total = vec![0f32; h];
+    for row in out.chunks_exact(h) {
+        for (t, &x) in total.iter_mut().zip(row) {
+            *t += x;
         }
-        for k in 0..n_actions {
-            out[k * h + i] = if total > 0.0 { r[k * h + i].max(0.0) / total } else { 1.0 / n_actions as f32 };
+    }
+    let uniform = 1.0 / n_actions as f32;
+    for row in out.chunks_exact_mut(h) {
+        for (x, &t) in row.iter_mut().zip(&total) {
+            *x = if t > 0.0 { *x / t } else { uniform };
         }
     }
     out
@@ -107,7 +120,7 @@ fn board_mask(board: &[u8]) -> u64 {
 }
 
 impl Solver {
-    pub fn new(board: &[u8], ranges: [&[f64]; 2], pot: f64, mut root: Node) -> Result<Solver, String> {
+    pub fn new(board: &[u8], ranges: [&[f64]; 2], pot: f64, mut root: Node, swaps: &[[u8; 2]], compress: bool) -> Result<Solver, String> {
         let hands = [Hands::new(ranges[0], board), Hands::new(ranges[1], board)];
         let mut same: [Vec<i32>; 2] = [vec![], vec![]];
         for p in 0..2 {
@@ -115,9 +128,21 @@ impl Solver {
                 hands[1 - p].combo.iter().enumerate().map(|(j, &c)| (c, j as i32)).collect();
             same[p] = hands[p].combo.iter().map(|c| *pos.get(c).unwrap_or(&-1)).collect();
         }
-        let mut s = Solver { pot, hands, same, showdowns: HashMap::new(), root: Node::Chance { board_len: 0, children: vec![] }, iterations: 0, norm: 0.0 };
+        let mut s = Solver { pot, hands, same, showdowns: HashMap::new(), root: Node::Chance { board_len: 0, children: vec![], iso: vec![] }, iterations: 0, norm: 0.0, hand_perm: vec![], compress };
         if s.hands[0].len() == 0 || s.hands[1].len() == 0 {
             return Err("ranges are empty after removing board cards".into());
+        }
+        for &sw in swaps {
+            let cp = crate::iso::combo_perm(sw);
+            let mut pair: [Vec<u32>; 2] = [vec![], vec![]];
+            for p in 0..2 {
+                let h = &s.hands[p];
+                let pos: HashMap<u16, u32> = h.combo.iter().enumerate().map(|(j, &c)| (c, j as u32)).collect();
+                for &c in &h.combo {
+                    pair[p].push(*pos.get(&cp[c as usize]).ok_or("a suit swap maps a hand outside the range")?);
+                }
+            }
+            s.hand_perm.push(pair);
         }
         let w1: Vec<f32> = s.hands[1].w.clone();
         let cs = s.compat_sum(0, &w1);
@@ -147,8 +172,8 @@ impl Solver {
             }
             Node::Decision { player, actions, children, regret, strat, .. } => {
                 let n = actions.len() * self.hands[*player].len();
-                *regret = vec![0.0; n];
-                *strat = vec![0.0; n];
+                *regret = Store::zeros(n, self.compress, true);
+                *strat = Store::zeros(n, self.compress, false);
                 for c in children.iter_mut() {
                     self.init(c, boards);
                 }
@@ -254,16 +279,27 @@ impl Solver {
         r.iter().zip(&self.hands[q].mask).map(|(&x, &m)| if m & bit != 0 { 0.0 } else { x }).collect()
     }
 
-    /// Sum child values in card order (deterministic, independent of thread
-    /// scheduling), zeroing hands that hold the dealt card, then apply the
-    /// exact deal weight 1/(N - 4).
-    fn combine_chance(&self, p: usize, board_len: usize, cards: impl Iterator<Item = u8>, vals: Vec<Vec<f32>>) -> Vec<f32> {
+    /// Sum child values, zeroing hands that hold the dealt card, then apply
+    /// the exact deal weight 1/(N - 4). Cards in `iso` reuse a solved
+    /// child's values through the suit swap's hand relabelling. The order
+    /// is fixed (independent of thread scheduling), so runs are deterministic.
+    fn combine_chance(&self, p: usize, board_len: usize, children: &[(u8, Node)], iso: &[(u8, usize, usize)], vals: Vec<Vec<f32>>) -> Vec<f32> {
+        let mask = &self.hands[p].mask;
         let mut out = vec![0f64; self.hands[p].len()];
-        for (card, v) in cards.zip(vals) {
+        for ((card, _), v) in children.iter().zip(&vals) {
             let bit = 1u64 << card;
-            for ((o, x), &m) in out.iter_mut().zip(v).zip(&self.hands[p].mask) {
+            for ((o, &x), &m) in out.iter_mut().zip(v).zip(mask) {
                 if m & bit == 0 {
                     *o += x as f64;
+                }
+            }
+        }
+        for &(card, from, k) in iso {
+            let bit = 1u64 << card;
+            let (v, perm) = (&vals[from], &self.hand_perm[k][p]);
+            for (i, o) in out.iter_mut().enumerate() {
+                if mask[i] & bit == 0 {
+                    *o += v[perm[i] as usize] as f64;
                 }
             }
         }
@@ -277,7 +313,7 @@ impl Solver {
     pub fn cfr(&self, node: &mut Node, p: usize, reach: [&[f32]; 2], d: &Discount) -> Vec<f32> {
         match node {
             Node::Terminal { showdown, folder, inv, board } => self.terminal(*showdown, *folder, inv, board, p, reach[1 - p]),
-            Node::Chance { board_len, children } => {
+            Node::Chance { board_len, children, iso } => {
                 let f = |(card, child): &mut (u8, Node)| {
                     let (r0, r1) = (self.mask_reach(0, reach[0], *card), self.mask_reach(1, reach[1], *card));
                     self.cfr(child, p, [&r0, &r1], d)
@@ -288,13 +324,14 @@ impl Solver {
                 let vals: Vec<Vec<f32>> = children.par_iter_mut().map(f).collect();
                 #[cfg(not(feature = "parallel"))]
                 let vals: Vec<Vec<f32>> = children.iter_mut().map(f).collect();
-                self.combine_chance(p, *board_len, children.iter().map(|(c, _)| *c), vals)
+                self.combine_chance(p, *board_len, children, iso, vals)
             }
             Node::Decision { player, actions, children, regret, strat, .. } => {
                 let a = *player;
                 let na = actions.len();
                 let h = self.hands[a].len();
-                let sigma = regret_match(regret, na, h);
+                let mut rg = regret.load();
+                let sigma = regret_match(&rg, na, h);
                 if a == p {
                     let mut vals: Vec<Vec<f32>> = Vec::with_capacity(na);
                     for (k, child) in children.iter_mut().enumerate() {
@@ -309,14 +346,17 @@ impl Solver {
                             node_v[i] += sigma[k * h + i] * vals[k][i];
                         }
                     }
+                    let mut st = strat.load();
                     for k in 0..na {
                         for i in 0..h {
                             let idx = k * h + i;
-                            let old = regret[idx];
-                            regret[idx] = old * if old > 0.0 { d.pos } else { d.neg } + vals[k][i] - node_v[i];
-                            strat[idx] = strat[idx] * d.strat + reach[p][i] * sigma[idx];
+                            let old = rg[idx];
+                            rg[idx] = old * if old > 0.0 { d.pos } else { d.neg } + vals[k][i] - node_v[i];
+                            st[idx] = st[idx] * d.strat + reach[p][i] * sigma[idx];
                         }
                     }
+                    regret.save(rg);
+                    strat.save(st);
                     node_v
                 } else {
                     let mut out = vec![0f32; self.hands[p].len()];
@@ -338,7 +378,7 @@ impl Solver {
     pub fn iterate(&mut self) {
         self.iterations += 1;
         let d = Discount::at(self.iterations);
-        let mut root = std::mem::replace(&mut self.root, Node::Chance { board_len: 0, children: vec![] });
+        let mut root = std::mem::replace(&mut self.root, Node::Chance { board_len: 0, children: vec![], iso: vec![] });
         let (w0, w1) = (self.hands[0].w.clone(), self.hands[1].w.clone());
         for p in 0..2 {
             self.cfr(&mut root, p, [&w0, &w1], &d);
@@ -355,7 +395,7 @@ impl Solver {
     fn value(&self, node: &Node, p: usize, reach: [&[f32]; 2], br: bool) -> Vec<f32> {
         match node {
             Node::Terminal { showdown, folder, inv, board } => self.terminal(*showdown, *folder, inv, board, p, reach[1 - p]),
-            Node::Chance { board_len, children } => {
+            Node::Chance { board_len, children, iso } => {
                 let f = |(card, child): &(u8, Node)| {
                     let (r0, r1) = (self.mask_reach(0, reach[0], *card), self.mask_reach(1, reach[1], *card));
                     self.value(child, p, [&r0, &r1], br)
@@ -364,13 +404,13 @@ impl Solver {
                 let vals: Vec<Vec<f32>> = children.par_iter().map(f).collect();
                 #[cfg(not(feature = "parallel"))]
                 let vals: Vec<Vec<f32>> = children.iter().map(f).collect();
-                self.combine_chance(p, *board_len, children.iter().map(|(c, _)| *c), vals)
+                self.combine_chance(p, *board_len, children, iso, vals)
             }
             Node::Decision { player, actions, children, strat, .. } => {
                 let a = *player;
                 let na = actions.len();
                 let h = self.hands[a].len();
-                let sigma = Self::average_strategy(strat, na, h);
+                let sigma = Self::average_strategy(&strat.load(), na, h);
                 let hp = self.hands[p].len();
                 let mut out = vec![if a == p && br { f32::NEG_INFINITY } else { 0.0 }; hp];
                 for (k, child) in children.iter().enumerate() {
