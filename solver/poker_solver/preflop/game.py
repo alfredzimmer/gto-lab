@@ -13,6 +13,11 @@ Action model (ROADMAP.md Phase 3):
   jam. Opener vs jam: fold or call.
 - Limps, overcalls, cold 4-bets and 4-bets over a squeeze are not in the
   tree. This is a deliberate simplification that keeps postflop heads-up.
+- If an open is already all-in (short-stack configs), the first call ends the
+  hand and players behind are treated as folded, since a third all-in would
+  need three-way equities.
+- When the opener calls a squeeze, the flat caller folds automatically; that
+  fold is not written into the path.
 
 Terminals:
 - "fold": one player wins the pot uncontested.
@@ -73,7 +78,10 @@ class Terminal:
     contrib: tuple[float, ...]
     path: str
     winner: int = -1  # for "fold"
-    pair: tuple[int, int] = (-1, -1)  # (opener, other) for "allin"/"called"
+    # The two players modelled with exact card removal between them. For
+    # "allin"/"called" these are the two players in the pot (order carries no
+    # meaning); for "fold" the winner and the last player to fold.
+    pair: tuple[int, int] = (-1, -1)
     pot_type: str = ""
 
     @property
@@ -113,7 +121,7 @@ def build_tree(cfg: PreflopConfig) -> Decision:
     def unopened(k: int, path: str):
         if k == n - 1:
             # Folded to the big blind.
-            return Terminal("fold", contrib0, path, winner=k)
+            return Terminal("fold", contrib0, path, winner=k, pair=(k, k - 1))
         size = capped(cfg.sb_open_size if pos[k] == "SB" else cfg.open_size)
         node = Decision(k, ["f", tag(size)], path=path)
         node.children.append(unopened(k + 1, join(path, label(pos[k], "f"))))
@@ -124,7 +132,7 @@ def build_tree(cfg: PreflopConfig) -> Decision:
 
     def respond(opener: int, size: float, contrib: list, k: int, path: str):
         if k >= n:
-            return Terminal("fold", tuple(contrib), path, winner=opener)
+            return Terminal("fold", tuple(contrib), path, winner=opener, pair=(opener, n - 1))
         y = k
         all_in = size >= cfg.stack
         ip = cfg.in_position(pos[y], pos[opener])
@@ -173,7 +181,7 @@ def build_tree(cfg: PreflopConfig) -> Decision:
             return node
 
         def caller_turn(path):
-            return facing(caller, path, lambda p: Terminal("fold", tuple(contrib), p, winner=sqz))
+            return facing(caller, path, lambda p: Terminal("fold", tuple(contrib), p, winner=sqz, pair=(sqz, caller)))
 
         return facing(opener, path, caller_turn)
 
@@ -186,7 +194,9 @@ def build_tree(cfg: PreflopConfig) -> Decision:
         acts = ["f", "c"] + ([] if all_in else [tag(nxt)])
         node = Decision(actor, acts, path=path)
         node.children.append(
-            Terminal("fold", tuple(contrib), join(path, label(pos[actor], "f")), winner=raiser)
+            Terminal(
+                "fold", tuple(contrib), join(path, label(pos[actor], "f")), winner=raiser, pair=(raiser, actor)
+            )
         )
         c = list(contrib)
         c[actor] = size
