@@ -18,11 +18,18 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from poker_solver.preflop.classes import NAMES, PRIOR  # noqa: E402
 from poker_solver.preflop.game import Terminal, walk  # noqa: E402
 from poker_solver.preflop.solver import PreflopSolver  # noqa: E402
+
+
+# Below this probability mass a line counts as never played. Shared by the
+# per-node "reached" flag and the per-spot "rare" flag.
+REACHED = 1e-4
 
 
 def _r(x):
@@ -51,17 +58,32 @@ def main():
     nodes = []
     for d in s.decisions:
         sigma = s.average_strategy(d)
-        w = reaches[id(d)][d.player] * PRIOR  # this player's range at the node
+        r = reaches[id(d)]
+        w = r[d.player] * PRIOR  # this player's range at the node
+        least = min(float(r[q] @ PRIOR) for q in range(len(pos)))
         nodes.append(
             {
                 "path": d.path,
                 "position": pos[d.player],
                 "actions": d.actions,
+                # Untrained: no opponent ever reaches the node, so regrets stay
+                # 0 and the "strategy" is the exact uniform placeholder.
+                "trained": not bool(np.allclose(sigma, 1.0 / len(d.actions), atol=1e-9)),
+                # Rare: some player takes this line with < REACHED of their
+                # hands (same rule as the spots' "rare" flag); trained but
+                # on very little mass, so noisier.
+                "rare": least < REACHED,
                 # how often each action is taken by the range that gets here
                 "frequency": _r(sigma @ w / max(float(w.sum()), 1e-12)),
                 "strategy": [_r(row) for row in sigma],
             }
         )
+
+    folds = [
+        {"path": t.path, "winner": pos[t.winner]}
+        for t in walk(s.root)
+        if isinstance(t, Terminal) and t.kind == "fold"
+    ]
 
     spots = []
     for t in walk(s.root):
@@ -70,9 +92,9 @@ def main():
         a, b = t.pair
         oop, ip = (a, b) if s.cfg.in_position(pos[b], pos[a]) else (b, a)
         reach = reaches[id(t)]
-        mass = float(reach[oop] @ PRIOR)
-        if mass < 1e-4 or float(reach[ip] @ PRIOR) < 1e-4:
-            continue  # line is (almost) never played
+        # Kept even when (almost) never played, flagged so consumers can tell
+        # "rare" apart from "not a terminal"; the spot library skips these.
+        rare = min(float(reach[oop] @ PRIOR), float(reach[ip] @ PRIOR)) < REACHED
         spots.append(
             {
                 # Stable id = the betting line without folds, e.g.
@@ -83,6 +105,7 @@ def main():
                 "matchup": f"{pos[ip]} vs {pos[oop]} ({t.pot_type})",
                 "path": t.path,
                 "pot_type": t.pot_type,
+                "rare": rare,
                 "oop": pos[oop],
                 "ip": pos[ip],
                 "pot": round(t.pot, 4),
@@ -99,6 +122,7 @@ def main():
         "ev_bb": dict(zip(pos, _r(nc["ev"]))),
         "nodes": nodes,
         "spots": spots,
+        "folds": folds,
     }
     print(f"NashConv {nc['total']:.6f} bb; {len(nodes)} decisions; {len(spots)} postflop spots")
     for p, v in zip(pos, nc["ev"]):

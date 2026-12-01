@@ -7,6 +7,7 @@ export default function Header() {
   const pathname = usePathname();
 
   const navItems = [
+    { name: "6-max", href: "/preflop" },
     { name: "Ranges", href: "/ranges" },
     { name: "Trainer", href: "/trainer" },
     { name: "Play", href: "/play" },
