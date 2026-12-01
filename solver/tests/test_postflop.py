@@ -136,3 +136,33 @@ def test_turn_spot_converges():
     )
     solver.run(150)
     assert solver.exploitability()["pct_pot"] < 0.5
+
+
+def test_range_parsing_shorthand_and_errors():
+    assert parse_range("22+").sum() == 13 * 6
+    assert parse_range("ATs+").sum() == 4 * 4  # ATs AJs AQs AKs
+    assert parse_range("KTo+").sum() == 3 * 12  # KTo KJo KQo
+    assert parse_range("AK").sum() == 16
+    assert parse_range("AhKh, QQ:0.5").sum() == 1 + 6 * 0.5
+    for bad in ("AKx", "AAs", "A", "ZZ", "AhK"):
+        with pytest.raises(ValueError):
+            parse_range(bad)
+    for bad in ("Kh9d", "Kh9d5", "Kh9d5c2s7h3c", "KhKh5c"):
+        with pytest.raises(ValueError):
+            parse_board(bad)
+
+
+def test_empty_or_fully_blocked_ranges_raise():
+    board = parse_board("Kh9d5c2sJh")
+    with pytest.raises(ValueError):
+        PostflopSolver(board, (parse_range(""), parse_range("AA")), pot=10, stack=45)
+    with pytest.raises(ValueError):
+        PostflopSolver(board, (parse_range("AsAc"), parse_range("AsKc")), pot=10, stack=45)
+
+
+def test_paths_include_dealt_cards():
+    board = parse_board("Kh 9d 5c 2s")
+    solver = PostflopSolver(board, (parse_range("AA, 76s"), parse_range("KQ")), pot=10, stack=45)
+    river = solver.root.children[0].children[0].children[parse_board("7h 2c 3d")[0]]
+    assert river.path == "x x | 7h"
+    assert solver.strategy_at("x x | 7h")["player"] == 0

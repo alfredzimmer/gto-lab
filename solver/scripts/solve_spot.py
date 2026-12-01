@@ -23,8 +23,8 @@ def main():
     ap.add_argument("--board", required=True)
     ap.add_argument("--pot", type=float, required=True)
     ap.add_argument("--stack", type=float, required=True)
-    ap.add_argument("--oop", default="")
-    ap.add_argument("--ip", default="")
+    ap.add_argument("--oop", default="", help="range string; required unless --tree-only")
+    ap.add_argument("--ip", default="", help="range string; required unless --tree-only")
     ap.add_argument("--iters", type=int, default=300)
     ap.add_argument("--every", type=int, default=50)
     ap.add_argument("--tree", default=None, help="bet tree JSON (default: bet_tree.json)")
@@ -40,6 +40,8 @@ def main():
         print(f"tree: {count_nodes(root)}  built in {time.time() - t0:.1f}s")
         return
 
+    if not args.oop or not args.ip:
+        ap.error("--oop and --ip ranges are required to solve")
     t0 = time.time()
     solver = PostflopSolver(
         board, (parse_range(args.oop), parse_range(args.ip)), args.pot, args.stack, bt

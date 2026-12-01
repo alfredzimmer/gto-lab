@@ -17,6 +17,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from poker_solver.postflop.cards import card_str
+
 STREET_NAMES = {3: "flop", 4: "turn", 5: "river"}
 DEFAULT_TREE = Path(__file__).with_name("bet_tree.json")
 EPS = 1e-9
@@ -69,7 +71,7 @@ class Decision:
     board: tuple[int, ...]
     actions: list[str]
     children: list
-    path: str  # action history, e.g. "x b2.0 c | x"
+    path: str  # action history, e.g. "x b2 c | 7h x" (dealt cards included)
 
 
 @dataclass
@@ -121,8 +123,8 @@ def _actions(s: _State, pot: float, stack: float, bt: BetTree):
     else:
         out.append(("f", 0.0))
         out.append(("c", min(facing, remaining)))
-        opp_all_in = s.inv[o] >= stack - EPS
-        if not opp_all_in and remaining > facing + EPS and s.n_bets <= bt.max_raises:
+        # Stacks are equal, so an all-in opponent leaves remaining == facing.
+        if remaining > facing + EPS and s.n_bets <= bt.max_raises:
             for m in sizes.raises:
                 add_aggressive(m * s.street_inv[o] - s.street_inv[p])
             add_aggressive(remaining)
@@ -177,11 +179,12 @@ def _next_street(board, inv, pot, stack, bt, path):
         if card in board:
             continue
         nb = board + (card,)
+        cpath = f"{path} {card_str(card)}"
         if all_in:
-            node.children[card] = _next_street(nb, inv, pot, stack, bt, path)
+            node.children[card] = _next_street(nb, inv, pot, stack, bt, cpath + " |")
         else:
             node.children[card] = _decision(
-                _State(nb, list(inv), [0.0, 0.0], 0, 0, False, path), pot, stack, bt
+                _State(nb, list(inv), [0.0, 0.0], 0, 0, False, cpath), pot, stack, bt
             )
     return node
 

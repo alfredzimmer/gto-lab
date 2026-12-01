@@ -107,7 +107,16 @@ class PostflopSolver:
         self.same = []
         for p in (0, 1):
             pos = {c: j for j, c in enumerate(self.hands[1 - p].combo)}
-            self.same.append(np.array([pos.get(c, -1) for c in self.hands[p].combo]))
+            self.same.append(
+                np.array([pos.get(c, -1) for c in self.hands[p].combo], dtype=np.int64)
+            )
+        self._norm = (
+            self._normalizer() if len(self.hands[0]) and len(self.hands[1]) else 0.0
+        )
+        if self._norm <= 0:
+            raise ValueError(
+                "ranges are empty or every pair of hands shares a card; nothing to solve"
+            )
         self.root = build_tree(list(board), pot, stack, self.bet_tree)
         self.regret: dict[int, np.ndarray] = {}
         self.strat_sum: dict[int, np.ndarray] = {}
@@ -203,21 +212,22 @@ class PostflopSolver:
     def _chance_weight(self, node: Chance):
         return 1.0 / (52 - len(node.board) - 4)
 
-    def _cfr(self, node, p, reach, t):
+    def _chance(self, node: Chance, p, reach, recurse):
+        """Sum child values over dealt cards, removing hands that hold the card."""
+        out = np.zeros(len(self.hands[p]))
+        for card, child in node.children.items():
+            r = [np.where(self.hands[q].has_card[card], 0.0, reach[q]) for q in (0, 1)]
+            v = recurse(child, r)
+            v[self.hands[p].has_card[card]] = 0.0
+            out += v
+        return out * self._chance_weight(node)
+
+    def _cfr(self, node, p, reach, d):
         if isinstance(node, Terminal):
             return self._terminal(node, p, reach[1 - p])
 
         if isinstance(node, Chance):
-            out = np.zeros(len(self.hands[p]))
-            w = self._chance_weight(node)
-            for card, child in node.children.items():
-                r = [
-                    np.where(self.hands[q].has_card[card], 0.0, reach[q]) for q in (0, 1)
-                ]
-                v = self._cfr(child, p, r, t)
-                v[self.hands[p].has_card[card]] = 0.0
-                out += v
-            return out * w
+            return self._chance(node, p, reach, lambda c, r: self._cfr(c, p, r, d))
 
         key = id(node)
         sigma = self._regret_match(self.regret[key])
@@ -227,16 +237,17 @@ class PostflopSolver:
             for k, child in enumerate(node.children):
                 r = list(reach)
                 r[p] = reach[p] * sigma[k]
-                vals[k] = self._cfr(child, p, r, t)
+                vals[k] = self._cfr(child, p, r, d)
             node_v = (sigma * vals).sum(axis=0)
             reg = self.regret[key]
             reg += vals - node_v
-            # DCFR discounting of accumulated regrets and strategy weights.
-            pos_w = t**ALPHA / (t**ALPHA + 1)
-            neg_w = t**BETA / (t**BETA + 1)
+            # DCFR (Brown & Sandholm 2019): at the end of iteration t, scale the
+            # cumulative regrets (including this iteration's) by t^a/(t^a+1) if
+            # positive, t^b/(t^b+1) if not; strategy weights by (t/(t+1))^g.
+            pos_w, neg_w, strat_w = d
             reg *= np.where(reg > 0, pos_w, neg_w)
             ss = self.strat_sum[key]
-            ss *= (t / (t + 1)) ** GAMMA
+            ss *= strat_w
             ss += reach[p] * sigma
             return node_v
 
@@ -244,26 +255,25 @@ class PostflopSolver:
         for k, child in enumerate(node.children):
             r = list(reach)
             r[a] = reach[a] * sigma[k]
-            out += self._cfr(child, p, r, t)
+            out += self._cfr(child, p, r, d)
         return out
 
     def run(self, iterations: int, callback=None, every: int = 0):
         for _ in range(iterations):
             self.iterations += 1
             t = self.iterations
+            d = (t**ALPHA / (t**ALPHA + 1), t**BETA / (t**BETA + 1), (t / (t + 1)) ** GAMMA)
             for p in (0, 1):
                 reach = [self.hands[0].weight.copy(), self.hands[1].weight.copy()]
-                self._cfr(self.root, p, reach, t)
+                self._cfr(self.root, p, reach, d)
             if callback and every and t % every == 0:
                 callback(t, self)
 
     # ---------- strategies and evaluation ----------
 
     def average_strategy(self, node) -> np.ndarray:
-        ss = self.strat_sum[id(node)]
-        total = ss.sum(axis=0, keepdims=True)
-        n = ss.shape[0]
-        return np.where(total > 0, ss / np.where(total > 0, total, 1.0), 1.0 / n)
+        # strat_sum is non-negative, so regret matching just normalizes it.
+        return self._regret_match(self.strat_sum[id(node)])
 
     def _value(self, node, p, reach, best_response: bool):
         """Counterfactual values for p's hands. Opponent plays the average
@@ -271,15 +281,9 @@ class PostflopSolver:
         if isinstance(node, Terminal):
             return self._terminal(node, p, reach[1 - p])
         if isinstance(node, Chance):
-            out = np.zeros(len(self.hands[p]))
-            for card, child in node.children.items():
-                r = [
-                    np.where(self.hands[q].has_card[card], 0.0, reach[q]) for q in (0, 1)
-                ]
-                v = self._value(child, p, r, best_response)
-                v[self.hands[p].has_card[card]] = 0.0
-                out += v
-            return out * self._chance_weight(node)
+            return self._chance(
+                node, p, reach, lambda c, r: self._value(c, p, r, best_response)
+            )
 
         sigma = self.average_strategy(node)
         a = node.player
@@ -302,7 +306,7 @@ class PostflopSolver:
     def _expected(self, p, best_response):
         reach = [self.hands[0].weight.copy(), self.hands[1].weight.copy()]
         v = self._value(self.root, p, reach, best_response)
-        return float(self.hands[p].weight @ v) / self._normalizer()
+        return float(self.hands[p].weight @ v) / self._norm
 
     def ev(self) -> tuple[float, float]:
         """Each player's expected value (bb) when both play the average strategy."""
@@ -325,6 +329,8 @@ class PostflopSolver:
         for tok in path.split():
             if tok == "|":
                 continue
+            if isinstance(node, Terminal):
+                raise ValueError(f"path {path!r} runs past a terminal node")
             if isinstance(node, Chance):
                 node = node.children[parse_card(tok)]
             else:
