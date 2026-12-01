@@ -14,7 +14,10 @@ pub struct Spec {
     pub board: String,
     pub pot: f64,
     pub stack: f64,
+    /// 1326 weights, or a range string like "22+, ATs+, KQo:0.5" (range.rs)
+    #[serde(deserialize_with = "range_input")]
     pub oop: Vec<f64>,
+    #[serde(deserialize_with = "range_input")]
     pub ip: Vec<f64>,
     pub bet_tree: BetTree,
     pub iterations: u32,
@@ -94,6 +97,20 @@ fn apply_locks(node: &mut Node, locks: &[LockSpec], combos: [&[u16]; 2], found: 
         }
     }
     Ok(())
+}
+
+/// A range as 1326 weights or as a range string.
+fn range_input<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum R {
+        Weights(Vec<f64>),
+        Text(String),
+    }
+    match R::deserialize(d)? {
+        R::Weights(w) => Ok(w),
+        R::Text(t) => crate::range::parse_range(&t).map_err(serde::de::Error::custom),
+    }
 }
 
 const CHECKPOINT_MAGIC: &[u8] = b"PFRS-CK1";

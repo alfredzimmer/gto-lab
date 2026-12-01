@@ -133,3 +133,13 @@ def test_native_is_deterministic():
     a = native.solve("Kh9d5c2s", ranges, 10, 45, 20, report_every=20)
     b = native.solve("Kh9d5c2s", ranges, 10, 45, 20, report_every=20)
     assert a["nodes"] == b["nodes"] and a["ev"] == b["ev"]
+
+
+def test_native_parses_range_strings_like_python():
+    text = (OOP + ", AhKh:0.5", IP + ", QQ:0.25")
+    arrays = (parse_range(text[0]), parse_range(text[1]))
+    a = native.solve("Kh9d5c2sJh", arrays, 10, 45, 20, report_every=20)
+    b = native.solve("Kh9d5c2sJh", text, 10, 45, 20, report_every=20)
+    assert a["hands"] == b["hands"] and a["ev"] == b["ev"]
+    with pytest.raises(RuntimeError, match="bad range token"):
+        native.solve("Kh9d5c2sJh", ("AKx", IP), 10, 45, 1)
