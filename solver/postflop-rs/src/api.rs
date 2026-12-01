@@ -90,6 +90,24 @@ fn apply_locks(node: &mut Node, locks: &[LockSpec], combos: [&[u16]; 2], found: 
     Ok(())
 }
 
+const CHECKPOINT_MAGIC: &[u8] = b"PFRS-CK1";
+
+/// FNV-1a of the spec with run settings removed (keys sorted by serde_json).
+fn fingerprint(spec_json: &str) -> Result<u64, String> {
+    let mut v: serde_json::Value = serde_json::from_str(spec_json).map_err(|e| format!("bad spec: {e}"))?;
+    if let Some(m) = v.as_object_mut() {
+        for k in ["iterations", "report_every", "target_pct_pot", "node_details"] {
+            m.remove(k);
+        }
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in v.to_string().bytes() {
+        h ^= byte as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    Ok(h)
+}
+
 fn default_true() -> bool {
     true
 }
@@ -226,6 +244,9 @@ fn hand_equity(solver: &Solver, board: &[u8], reach: &[Vec<f32>; 2]) -> [Vec<f32
 
 pub struct Session {
     pub spec: Spec,
+    /// Identifies the game (everything in the spec but the run settings);
+    /// a checkpoint only loads into a session with the same fingerprint.
+    fingerprint: u64,
     pub solver: Solver,
     pub stats: TreeStats,
     pub trace: Vec<Report>,
@@ -274,7 +295,64 @@ impl Session {
         let mut stats = TreeStats::default();
         let hands = [solver.hands[0].len(), solver.hands[1].len()];
         count(&solver.root, &mut stats, hands, if spec.compress { 2 } else { 4 });
-        Ok(Session { spec, solver, stats, trace: Vec::new(), br: [0.0; 2], done: false })
+        let fingerprint = fingerprint(spec_json)?;
+        Ok(Session { spec, fingerprint, solver, stats, trace: Vec::new(), br: [0.0; 2], done: false })
+    }
+
+    /// Solver state (iteration count, regrets, strategy sums) as bytes.
+    /// Resume with `load_checkpoint` on a session built from the same game.
+    pub fn checkpoint(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.stats.storage_bytes + 64);
+        out.extend_from_slice(CHECKPOINT_MAGIC);
+        out.extend_from_slice(&self.fingerprint.to_le_bytes());
+        out.extend_from_slice(&self.solver.iterations.to_le_bytes());
+        fn walk(n: &Node, out: &mut Vec<u8>) {
+            match n {
+                Node::Terminal { .. } => {}
+                Node::Chance { children, .. } => children.iter().for_each(|(_, c)| walk(c, out)),
+                Node::Decision { children, regret, strat, .. } => {
+                    regret.write_to(out);
+                    strat.write_to(out);
+                    children.iter().for_each(|c| walk(c, out));
+                }
+            }
+        }
+        walk(&self.solver.root, &mut out);
+        out
+    }
+
+    /// Continue from a checkpoint: same game (spec minus run settings),
+    /// same `compress` setting. Iterations continue from the saved count.
+    pub fn load_checkpoint(&mut self, b: &[u8]) -> Result<(), String> {
+        if !b.starts_with(CHECKPOINT_MAGIC) {
+            return Err("not a postflop-rs checkpoint".into());
+        }
+        let mut pos = CHECKPOINT_MAGIC.len();
+        let fp = u64::from_le_bytes(b.get(pos..pos + 8).ok_or("checkpoint is truncated")?.try_into().unwrap());
+        pos += 8;
+        if fp != self.fingerprint {
+            return Err("checkpoint is from a different game (board, ranges, tree, locks, rake or storage)".into());
+        }
+        let iters = u32::from_le_bytes(b.get(pos..pos + 4).ok_or("checkpoint is truncated")?.try_into().unwrap());
+        pos += 4;
+        fn walk(n: &mut Node, b: &[u8], pos: &mut usize) -> Result<(), String> {
+            match n {
+                Node::Terminal { .. } => Ok(()),
+                Node::Chance { children, .. } => children.iter_mut().try_for_each(|(_, c)| walk(c, b, pos)),
+                Node::Decision { children, regret, strat, .. } => {
+                    regret.read_from(b, pos)?;
+                    strat.read_from(b, pos)?;
+                    children.iter_mut().try_for_each(|c| walk(c, b, pos))
+                }
+            }
+        }
+        walk(&mut self.solver.root, b, &mut pos)?;
+        if pos != b.len() {
+            return Err("checkpoint has trailing data (different tree?)".into());
+        }
+        self.solver.iterations = iters;
+        self.done = iters >= self.spec.iterations;
+        Ok(())
     }
 
     pub fn done(&self) -> bool {

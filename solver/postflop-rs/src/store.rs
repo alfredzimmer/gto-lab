@@ -58,6 +58,54 @@ impl Store {
         r
     }
 
+    /// Append the raw contents (little-endian) for a checkpoint.
+    pub fn write_to(&self, out: &mut Vec<u8>) {
+        match self {
+            Store::Full(v) => v.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
+            Store::I16 { q, scale } => {
+                out.extend_from_slice(&scale.to_le_bytes());
+                q.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
+            }
+            Store::U16 { q, scale } => {
+                out.extend_from_slice(&scale.to_le_bytes());
+                q.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
+            }
+        }
+    }
+
+    /// Read back what `write_to` wrote, into a store of the same kind and
+    /// length. Advances `pos`.
+    pub fn read_from(&mut self, b: &[u8], pos: &mut usize) -> Result<(), String> {
+        fn take<'a>(b: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], String> {
+            let s = b.get(*pos..*pos + n).ok_or("checkpoint is truncated")?;
+            *pos += n;
+            Ok(s)
+        }
+        match self {
+            Store::Full(v) => {
+                let raw = take(b, pos, 4 * v.len())?;
+                for (x, c) in v.iter_mut().zip(raw.chunks_exact(4)) {
+                    *x = f32::from_le_bytes(c.try_into().unwrap());
+                }
+            }
+            Store::I16 { q, scale } => {
+                *scale = f32::from_le_bytes(take(b, pos, 4)?.try_into().unwrap());
+                let raw = take(b, pos, 2 * q.len())?;
+                for (x, c) in q.iter_mut().zip(raw.chunks_exact(2)) {
+                    *x = i16::from_le_bytes(c.try_into().unwrap());
+                }
+            }
+            Store::U16 { q, scale } => {
+                *scale = f32::from_le_bytes(take(b, pos, 4)?.try_into().unwrap());
+                let raw = take(b, pos, 2 * q.len())?;
+                for (x, c) in q.iter_mut().zip(raw.chunks_exact(2)) {
+                    *x = u16::from_le_bytes(c.try_into().unwrap());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn encode(&mut self, seed: u64, v: &[f32]) {
         match self {
             Store::Full(old) => old.copy_from_slice(v),

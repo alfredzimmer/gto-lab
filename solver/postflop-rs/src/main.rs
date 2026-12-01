@@ -1,6 +1,9 @@
 //! postflop-rs: solve one postflop spot.
 //!
-//!   postflop-rs <spec.json> [out.json]
+//!   postflop-rs <spec.json> [out.json] [--resume state.bin] [--save state.bin]
+//!
+//! --resume continues from a checkpoint of the same game (iterations count
+//! on from the saved number); --save writes one when the run ends.
 //!
 //! spec.json: {"board": "Kh9d5c", "pot": 6, "stack": 97,
 //!             "oop": [1326 weights], "ip": [1326 weights],
@@ -17,18 +20,35 @@ use postflop_rs::api::Session;
 use std::time::Instant;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 {
-        eprintln!("usage: postflop-rs <spec.json> [out.json]");
+    let mut args: Vec<String> = Vec::new();
+    let (mut save, mut resume) = (None, None);
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--save" => save = it.next(),
+            "--resume" => resume = it.next(),
+            _ => args.push(a),
+        }
+    }
+    if args.is_empty() {
+        eprintln!("usage: postflop-rs <spec.json> [out.json] [--resume state.bin] [--save state.bin]");
         std::process::exit(2);
     }
-    let spec = std::fs::read_to_string(&args[1]).expect("read spec");
+    let spec = std::fs::read_to_string(&args[0]).expect("read spec");
 
     let t0 = Instant::now();
     let mut session = Session::new(&spec).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
     });
+    if let Some(path) = &resume {
+        let bytes = std::fs::read(path).expect("read checkpoint");
+        session.load_checkpoint(&bytes).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2);
+        });
+        eprintln!("resumed at iteration {}", session.solver.iterations);
+    }
     let s = session.stats;
     eprintln!(
         "hands {}/{}; tree {} decision, {} chance, {} terminal; storage {:.2} GB; setup {:.1}s",
@@ -56,7 +76,10 @@ fn main() {
     }
 
     let json = session.output_json(start.elapsed().as_secs_f64());
-    match args.get(2) {
+    if let Some(path) = &save {
+        std::fs::write(path, session.checkpoint()).expect("write checkpoint");
+    }
+    match args.get(1) {
         Some(path) => std::fs::write(path, json).expect("write output"),
         None => println!("{json}"),
     }

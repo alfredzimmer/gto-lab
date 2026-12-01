@@ -50,6 +50,8 @@ def solve(
     node_details: bool = False,
     rake_rate: float = 0.0,
     rake_cap: float = 0.0,
+    save_state: str | Path | None = None,
+    resume_state: str | Path | None = None,
 ) -> dict:
     """Solve a spot natively. Returns the parsed output JSON: exploitability
     trace, EVs, hand lists and starting-street strategies.
@@ -61,7 +63,10 @@ def solve(
     fixes a player's strategy at a starting-street node (combos whose
     weights are all zero stay free).
     `node_details` adds per-hand EV and equity for both players at every
-    starting-street node. `rake_rate`/`rake_cap`: rake on the called pot."""
+    starting-street node. `rake_rate`/`rake_cap`: rake on the called pot.
+    `save_state` writes a checkpoint (regrets and strategy sums) when the
+    run ends; `resume_state` continues from one of the same game, counting
+    iterations on from where it stopped."""
     if not available():
         raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
     _check_fresh()
@@ -85,9 +90,12 @@ def solve(
     with tempfile.TemporaryDirectory() as d:
         spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"
         spec_path.write_text(json.dumps(spec))
-        proc = subprocess.run(
-            [str(BINARY), str(spec_path), str(out_path)], stderr=subprocess.PIPE, text=True
-        )
+        cmd = [str(BINARY), str(spec_path), str(out_path)]
+        if resume_state is not None:
+            cmd += ["--resume", str(resume_state)]
+        if save_state is not None:
+            cmd += ["--save", str(save_state)]
+        proc = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
         if verbose:
             print(proc.stderr, end="")
         if proc.returncode != 0:
