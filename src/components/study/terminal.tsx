@@ -388,7 +388,7 @@ export function StrategyBook({
   );
 }
 
-/** Hands taking one action, most combos first (shown while an action is hovered). */
+/** Hands taking one action, most often first (shown while an action is hovered). */
 export function ActionHands({
   cells,
   action,
@@ -407,7 +407,7 @@ export function ActionHands({
       freq: c.probs?.[index] ?? 0,
       share: (c.probs?.[index] ?? 0) * c.weight,
     }))
-    .sort((a, b) => b.share - a.share)
+    .sort((a, b) => b.freq - a.freq || b.share - a.share)
     .slice(0, limit);
   return (
     <div className="flex flex-col min-h-0 h-full">
@@ -424,8 +424,8 @@ export function ActionHands({
         <div className="flex-1 min-h-0 overflow-y-auto">
           <div className="grid grid-cols-[56px_1fr_52px] px-3 h-7 items-center sticky top-0 bg-surface-1 border-b border-line">
             <Label>Hand</Label>
-            <Label>Frequency</Label>
-            <Label className="text-right">Freq</Label>
+            <Label>How often</Label>
+            <span />
           </div>
           {rows.map((r) => (
             <div
@@ -784,7 +784,7 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
                 return pt ? (
                   <circle
                     key={s.name}
-                    cx={sx(hoverX)}
+                    cx={sx(pt.x)}
                     cy={sy(pt.y)}
                     r="3.5"
                     fill={s.color}
@@ -800,9 +800,10 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
           <div
             className="pointer-events-none absolute top-1 rounded-chip border border-line-strong bg-surface-2 px-2 py-1 text-[11px] shadow-lg"
             style={
+              // anchor to the crosshair, which sits inside the plot padding
               hoverX > 0.6
-                ? { right: `${(1 - hoverX) * 100}%` }
-                : { left: `${hoverX * 100}%` }
+                ? { right: `${(1 - sx(hoverX) / EQ_W) * 100}%` }
+                : { left: `${(sx(hoverX) / EQ_W) * 100}%` }
             }
           >
             <div className="text-ink-3 font-mono">
@@ -838,12 +839,10 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
   );
 }
 
-const SUIT_GLYPH: Record<string, string> = { s: "♠", h: "♥", d: "♦", c: "♣" };
-
-/** "8s5s" -> "8♠5♠" */
+/** "8s5s" -> "8♠5♠" (glyphs from the shared SUIT table). */
 function prettyHand(h: string): string {
   return h.replace(
     /([2-9TJQKA])([shdc])/g,
-    (_, r: string, su: string) => r + SUIT_GLYPH[su],
+    (_, r: string, su: string) => r + (SUIT[su]?.glyph ?? su),
   );
 }
