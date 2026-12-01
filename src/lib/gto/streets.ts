@@ -57,6 +57,8 @@ export interface SolveSpec {
   iterations: number;
   report_every: number;
   target_pct_pot: number;
+  /** also return per-hand EV and equity at every node */
+  node_details?: boolean;
 }
 
 /**
@@ -107,6 +109,7 @@ export function nextStreetSpec(
     iterations: opts.iterations ?? 400,
     report_every: 25,
     target_pct_pot: opts.target_pct_pot ?? 0.5,
+    node_details: true,
   };
 }
 
