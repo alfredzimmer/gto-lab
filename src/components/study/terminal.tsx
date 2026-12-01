@@ -485,3 +485,83 @@ export function useFocusCell() {
     togglePin: (l: string) => setPinned((p) => (p === l ? null : l)),
   };
 }
+
+const PICK_RANKS = "AKQJT98765432";
+const PICK_SUITS = ["s", "h", "d", "c"];
+
+/** 4×13 card picker; cards in `dead` are disabled. */
+export function CardPicker({
+  dead,
+  onPick,
+}: {
+  dead: Set<string>;
+  onPick: (card: string) => void;
+}) {
+  return (
+    <div
+      className="grid gap-0.5"
+      style={{ gridTemplateColumns: "repeat(13, minmax(0, 1fr))" }}
+    >
+      {PICK_SUITS.map((s) =>
+        [...PICK_RANKS].map((r) => {
+          const card = r + s;
+          const off = dead.has(card);
+          return (
+            <button
+              key={card}
+              type="button"
+              disabled={off}
+              onClick={() => onPick(card)}
+              aria-label={`Deal ${card}`}
+              className="rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-20 disabled:pointer-events-none hover:brightness-125"
+            >
+              <CardChip card={card} size="sm" />
+            </button>
+          );
+        }),
+      )}
+    </div>
+  );
+}
+
+/** Progress of an in-browser re-solve toward its target exploitability. */
+export function SolveProgressBar({
+  street,
+  iteration,
+  pctPot,
+  target,
+}: {
+  street: string;
+  iteration: number;
+  pctPot: number | null;
+  target: number;
+}) {
+  // Exploitability falls roughly like 1/t; show progress on a log scale
+  // from 20% pot down to the target.
+  const frac =
+    pctPot === null
+      ? 0
+      : Math.min(1, Math.max(0, Math.log(20 / pctPot) / Math.log(20 / target)));
+  return (
+    <div className="min-w-[240px]">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
+          Solving {street}
+        </span>
+        <span className="font-mono text-[11px] text-ink-2 tabular-nums">
+          it {iteration}
+          {pctPot !== null && ` · ${pctPot.toFixed(2)}% pot`}
+        </span>
+      </div>
+      <div className="mt-2 h-1 rounded-full bg-surface-1 overflow-hidden">
+        <div
+          className="h-full bg-accent transition-[width] duration-300"
+          style={{ width: `${frac * 100}%` }}
+        />
+      </div>
+      <p className="mt-1.5 text-[11px] text-ink-3">
+        Re-solving in your browser to {target}% pot exploitability.
+      </p>
+    </div>
+  );
+}

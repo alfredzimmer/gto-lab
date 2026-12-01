@@ -100,6 +100,19 @@ meets the original target.
 The first batch is BTN vs BB single-raised pot on six flops of different
 textures. More spots and flops are a matter of compute time.
 
+**Turn and river: re-solved in the browser.**
+- The native solver also builds to WebAssembly (`solver/postflop-rs`, `wasm`
+  feature).
+- When a street's action closes and the user deals a card, the next street
+  is solved as a subgame in a Web Worker, from each player's reach in the
+  previous solution.
+- Measured on K♥7♦2♣ after bet-call:
+  - 4♠ turn: 0.41% pot in under 15 s;
+  - A♦ river: 0.38% pot in about 4 s.
+- Caveat: re-solving with ranges fixed by the earlier street is the standard
+  approach, but it isn't guaranteed to match a full-game solve. Each re-solve
+  reports its own exploitability.
+
 Remaining prerequisites, in order:
 
 1. **Flop solve speed.** Steps, in expected order of payoff:
