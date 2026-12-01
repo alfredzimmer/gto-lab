@@ -25,10 +25,12 @@ import itertools
 import json
 from pathlib import Path
 
+import sys
+
 import numpy as np
 
-RANKS = "23456789TJQKA"
-SUITS = "cdhs"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from poker_solver.postflop.cards import RANKS, SUITS  # noqa: E402  (one card encoding)
 
 
 def canonical(cards: list[tuple[int, int]]) -> tuple[tuple[int, int], ...]:

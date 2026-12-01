@@ -129,10 +129,16 @@ def main():
     flops = list(args.flops or [])
     if args.subset:
         flops += json.loads((OUT / "flops.json").read_text())["subset"][: args.subset]
-    shard_i, shard_n = (int(x) for x in args.shard.split("/"))
+    try:
+        shard_i, shard_n = (int(x) for x in args.shard.split("/"))
+    except ValueError:
+        ap.error("--shard must look like i/N, e.g. 0/4")
     if not 0 <= shard_i < shard_n:
         ap.error("--shard must be i/N with 0 <= i < N")
-    flops = flops[shard_i::shard_n]
+    # De-duplicate by suit class *before* sharding, so two isomorphic flops
+    # can't land on different machines and be solved twice.
+    unique = list(dict.fromkeys(canon_name(f) for f in flops))
+    flops = unique[shard_i::shard_n]
     spots = {s["id"]: s for s in json.loads(PREFLOP.read_text())["spots"]}
     tree = json.loads(Path(args.tree).read_text())
     write_index()  # also repairs a missing or stale index when nothing new is solved
@@ -140,14 +146,16 @@ def main():
         spot = spots[sid]
         # Suit-isomorphic flops share a strategy: skip classes already solved,
         # whatever spelling their file uses.
-        covered = {canon_name(f.stem) for f in (OUT / sid).glob("*.json")}
+        existing = {canon_name(f.stem): f for f in (OUT / sid).glob("*.json")}
         for flop in flops:
             canon = canon_name(flop)
-            dst = OUT / sid / f"{canon}.json"
-            if canon in covered and not args.force:
+            if canon in existing and not args.force:
                 print(f"skip {sid} {canon} (class already solved)")
                 continue
-            covered.add(canon)
+            # --force overwrites the class's existing file (whatever its
+            # spelling) instead of adding a second file for the same class.
+            dst = existing.get(canon, OUT / sid / f"{canon}.json")
+            existing[canon] = dst
             print(f"== {sid} on {canon}", flush=True)
             data = solve(spot, canon, args.iters, tree)
             dst.parent.mkdir(parents=True, exist_ok=True)

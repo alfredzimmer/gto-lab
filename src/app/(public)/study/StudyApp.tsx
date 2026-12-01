@@ -61,8 +61,8 @@ import {
   relabelSolution,
   suitMapBetween,
 } from "@/lib/gto/flops";
-import { solveInBrowser } from "@/lib/gto/solver-client";
-import { nextStreetSpec, toSolution } from "@/lib/gto/streets";
+import { SolveCancelled, solveInBrowser } from "@/lib/gto/solver-client";
+import { type SolveSpec, nextStreetSpec, toSolution } from "@/lib/gto/streets";
 
 const CLASSES = handClasses();
 const STREET_NAME: Record<number, string> = {
@@ -72,6 +72,12 @@ const STREET_NAME: Record<number, string> = {
 };
 /** Re-solves stop at this exploitability (% of pot) or 400 iterations. */
 const RESOLVE_TARGET = 0.5;
+/** Single "in range" action for range-only grids. Muted mint: presence, not an action. */
+const PRESENCE: GridAction = {
+  token: "in",
+  name: "In range",
+  color: "color-mix(in srgb, var(--color-accent) 45%, var(--color-surface-2))",
+};
 
 interface Street {
   sol: IndexedSolution;
@@ -127,9 +133,6 @@ export default function StudyApp() {
     loadIndex()
       .then(setIndex)
       .catch(() => setIndexFailed(true));
-    loadFlopTable()
-      .then(setFlopTable)
-      .catch(() => setFlopTable(null));
   }, []);
 
   const pState = useMemo(
@@ -177,7 +180,7 @@ export default function StudyApp() {
     [],
   );
   const dealAnyFlop = useCallback(
-    (cards: string[]) => {
+    async (cards: string[]) => {
       if (!spot) return;
       const byCanon = new Map(
         spotFlops.map((e) => [canonicalize(boardCards(e.flop)).canon, e.flop]),
@@ -185,12 +188,26 @@ export default function StudyApp() {
       const { canon } = canonicalize(cards);
       const exact = byCanon.get(canon);
       if (exact) return chooseFlop(exact, cards);
-      const near = flopTable
-        ? nearestSolved(flopTable, canon, [...byCanon.keys()])
-        : null;
+      // The texture table is only needed for non-exact flops: load on first use.
+      let table = flopTable;
+      if (!table) {
+        try {
+          table = await loadFlopTable();
+          setFlopTable(table);
+        } catch {
+          setFlopPicks([]);
+          return setFlopError(
+            `${cards.join(" ")} isn't solved and the texture table couldn't load, so there's no nearest board to show.`,
+          );
+        }
+      }
+      const near = nearestSolved(table, canon, [...byCanon.keys()]);
       if (near)
         return chooseFlop(byCanon.get(near) ?? null, null, cards.join(""));
-      setFlopError("no solved flop to compare with");
+      setFlopPicks([]);
+      setFlopError(
+        `${cards.join(" ")} isn't solved and no solved flop is close enough to show.`,
+      );
     },
     [spot, spotFlops, flopTable, chooseFlop],
   );
@@ -306,9 +323,20 @@ export default function StudyApp() {
       if (!cur) return;
       stopSolve();
       const street = STREET_NAME[boardLen + 1];
-      const spec = nextStreetSpec(cur.sol, cur.tokens, card, {
-        target_pct_pot: RESOLVE_TARGET,
-      });
+      let spec: SolveSpec;
+      try {
+        spec = nextStreetSpec(cur.sol, cur.tokens, card, {
+          target_pct_pot: RESOLVE_TARGET,
+        });
+      } catch (e) {
+        return setSolving({
+          street,
+          card,
+          iteration: 0,
+          pctPot: null,
+          error: (e as Error).message,
+        });
+      }
       setSolving({ street, card, iteration: 0, pctPot: null });
       const job = solveInBrowser(spec, (p) =>
         setSolving((s) =>
@@ -325,7 +353,10 @@ export default function StudyApp() {
             { sol: toSolution(cur.sol, spec, out), tokens: [] },
           ]);
         })
-        .catch((e) => setSolving((s) => (s ? { ...s, error: String(e) } : s)));
+        .catch((e) => {
+          if (e instanceof SolveCancelled) return; // user moved on
+          setSolving((s) => (s ? { ...s, error: (e as Error).message } : s));
+        });
     },
     [cur, boardLen, stopSolve],
   );
@@ -418,10 +449,12 @@ export default function StudyApp() {
                 key={f.flop}
                 type="button"
                 onClick={() => chooseFlop(f.flop)}
-                aria-pressed={f.flop === flop}
+                aria-pressed={f.flop === flop && !flopWanted && !flopApprox}
                 aria-label={`Flop ${f.flop}, exploitability ${f.pct_pot.toFixed(2)}% of pot`}
                 className={`flex gap-0.5 rounded-chip p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  f.flop === flop ? "ring-1 ring-accent" : "hover:bg-surface-1"
+                  f.flop === flop && !flopWanted && !flopApprox
+                    ? "ring-1 ring-accent"
+                    : "hover:bg-surface-1"
                 }`}
               >
                 {boardCards(f.flop).map((c) => (
@@ -455,8 +488,8 @@ export default function StudyApp() {
           <p className="mt-1 text-[11px] text-ink-3">Loading flop…</p>
         )}
         {flopError && (
-          <p className="mt-1 text-[11px] text-warn">
-            Couldn&apos;t load this flop.
+          <p className="mt-1 text-[11px] text-warn max-w-[440px]">
+            {flopError}
           </p>
         )}
       </div>
@@ -464,11 +497,24 @@ export default function StudyApp() {
   } else if (solving) {
     current = (
       <div className="px-3 py-2">
-        {solving.error ? (
-          <p className="text-[12px] text-warn max-w-[280px]">
-            Couldn&apos;t solve the {solving.street.toLowerCase()}:{" "}
-            {solving.error}
-          </p>
+        {solving.error && cur ? (
+          <>
+            <p className="text-[12px] text-warn max-w-[440px]">
+              Couldn&apos;t solve the {solving.street.toLowerCase()} (
+              {solving.card}): {solving.error}
+            </p>
+            <div className="mt-1.5 w-[440px]">
+              <CardPicker
+                dead={
+                  new Set([
+                    ...boardCards(cur.sol.sol.flop),
+                    ...(flopApprox ? boardCards(flopApprox) : []),
+                  ])
+                }
+                onPick={deal}
+              />
+            </div>
+          </>
         ) : (
           <SolveProgressBar
             street={`${solving.street} ${solving.card}`}
@@ -487,7 +533,12 @@ export default function StudyApp() {
         </span>
         <div className="mt-1.5 w-[440px]">
           <CardPicker
-            dead={new Set(boardCards(cur.sol.sol.flop))}
+            dead={
+              new Set([
+                ...boardCards(cur.sol.sol.flop),
+                ...(flopApprox ? boardCards(flopApprox) : []),
+              ])
+            }
             onPick={deal}
           />
         </div>
@@ -559,14 +610,7 @@ export default function StudyApp() {
       strategy: [new Array(cur.sol.sol.hands[p].length).fill(1)],
     };
     const g = postflopGrid(cur.sol, presence, sReach);
-    gridActions = [
-      {
-        token: "in",
-        name: "In range",
-        color:
-          "color-mix(in srgb, var(--color-accent) 45%, var(--color-surface-2))",
-      },
-    ];
+    gridActions = [PRESENCE];
     cells = g.cells;
     aggregate = [1];
     totalCombos = g.totalCombos;
@@ -575,15 +619,7 @@ export default function StudyApp() {
     // Show each player's range going to the flop.
     const who = posNames[rangeSide];
     const r = pReach[who];
-    gridActions = [
-      {
-        token: "in",
-        name: "In range",
-        // Muted mint: a whole range reads as presence, not as an action.
-        color:
-          "color-mix(in srgb, var(--color-accent) 45%, var(--color-surface-2))",
-      },
-    ];
+    gridActions = [PRESENCE];
     let w = 0;
     cells = CLASSES.map((cls, i) => {
       w += r[i] * COMBOS_PER_KIND[cls.kind];
@@ -626,13 +662,17 @@ export default function StudyApp() {
         : "Preflop";
   const resolved = streets.length > 1;
 
+  // The approximation warning stays up for the whole hand, next to (not
+  // instead of) the regular notice.
+  const approxNotice =
+    phase === "post" && flopApprox && streets[0]
+      ? {
+          text: `${boardCards(flopApprox).join(" ")} isn't solved for this pot yet, so this shows the nearest solved texture, ${boardCards(streets[0].sol.sol.flop).join(" ")}. It's an approximation; later streets inherit it.`,
+          warn: true,
+        }
+      : null;
   let notice: { text: string; warn?: boolean } | null = null;
-  if (phase === "post" && flopApprox && streets[0])
-    notice = {
-      text: `${boardCards(flopApprox).join(" ")} isn't solved for this pot yet, so this shows the nearest solved texture, ${boardCards(streets[0].sol.sol.flop).join(" ")}. It's an approximation; later streets inherit it.`,
-      warn: true,
-    };
-  else if (pDecision && !pDecision.trained)
+  if (pDecision && !pDecision.trained)
     notice = {
       text: "The solved strategy never takes this line, so there is no meaningful strategy here. Go back a step.",
     };
@@ -726,6 +766,14 @@ export default function StudyApp() {
         <ActionLine items={items} current={current} />
       </div>
 
+      {approxNotice && (
+        <div
+          role="alert"
+          className="shrink-0 px-4 py-2 text-[12px] bg-warn/10 text-warn"
+        >
+          {approxNotice.text}
+        </div>
+      )}
       {notice && (
         <div
           role={notice.warn ? "alert" : "status"}

@@ -10,10 +10,8 @@
  */
 
 import type { IndexedSolution } from "./postflop";
-import { indexSolution } from "./postflop";
-
-const RANKS = "23456789TJQKA";
-const SUITS = "cdhs";
+import { boardCards, indexSolution } from "./postflop";
+import { RANKS, SUITS } from "./streets";
 const PERMS: number[][] = (() => {
   const out: number[][] = [];
   const go = (cur: number[]) => {
@@ -71,13 +69,10 @@ export function relabelSolution(
   s: IndexedSolution,
   suitMap: Record<string, string>,
 ): IndexedSolution {
-  const card = (c: string) => c[0] + suitMap[c[1]];
-  const cards = (str: string) => {
-    let out = "";
-    for (let i = 0; i + 1 < str.length; i += 2)
-      out += card(str.slice(i, i + 2));
-    return out;
-  };
+  const cards = (str: string) =>
+    boardCards(str)
+      .map((c) => c[0] + suitMap[c[1]])
+      .join("");
   return indexSolution({
     ...s.sol,
     flop: cards(s.sol.flop),

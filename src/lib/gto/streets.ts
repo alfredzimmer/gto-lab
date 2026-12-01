@@ -17,8 +17,9 @@
 import type { BetTree, IndexedSolution, PostflopSolution } from "./postflop";
 import { indexSolution, reachAlong, streetContrib } from "./postflop";
 
-const RANKS = "23456789TJQKA";
-const SUITS = "cdhs";
+/** Card encoding shared by the browser-side solver helpers (deuce first). */
+export const RANKS = "23456789TJQKA";
+export const SUITS = "cdhs";
 
 /** Card string ("Ah") to the solver's int encoding: suit*13 + rank (2 = 0). */
 export function cardInt(card: string): number {
@@ -85,6 +86,15 @@ export function nextStreetSpec(
       weights[p][comboIndex(a, b)] = reach[p][i];
     });
   }
+  // A line through a 0%-frequency action leaves a player with no hands.
+  const names = [s.sol.spot.oop, s.sol.spot.ip];
+  for (const p of [0, 1] as const) {
+    if (!weights[p].some((w) => w > 0)) {
+      throw new Error(
+        `${names[p]} never takes this line in the solved strategy, so there's no range to solve the next street with. Go back and pick an action they actually take.`,
+      );
+    }
+  }
   const c = streetContrib(s, tokens);
   const put = Math.max(c[0], c[1]);
   return {
@@ -95,7 +105,7 @@ export function nextStreetSpec(
     ip: weights[1],
     bet_tree: s.sol.bet_tree,
     iterations: opts.iterations ?? 400,
-    report_every: 10,
+    report_every: 25,
     target_pct_pot: opts.target_pct_pot ?? 0.5,
   };
 }

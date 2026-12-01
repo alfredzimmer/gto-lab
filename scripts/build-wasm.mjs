@@ -7,9 +7,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 const crate = join(root, "solver/postflop-rs");
 const rustup = ["/opt/homebrew/opt/rustup/bin/rustup", "rustup"].find((p) => p === "rustup" || existsSync(p));
 const bindgen = [join(homedir(), ".cargo/bin/wasm-bindgen"), "wasm-bindgen"].find(
