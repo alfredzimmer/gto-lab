@@ -23,6 +23,17 @@ def available() -> bool:
     return BINARY.exists()
 
 
+def _check_fresh():
+    """Refuse to run a binary older than its sources (forgot to rebuild)."""
+    built = BINARY.stat().st_mtime
+    sources = [CRATE / "Cargo.toml", *(CRATE / "src").rglob("*.rs")]
+    stale = [str(f.relative_to(CRATE)) for f in sources if f.stat().st_mtime > built]
+    if stale:
+        raise RuntimeError(
+            f"native solver is older than {', '.join(stale)}; run: cd {CRATE} && cargo build --release"
+        )
+
+
 def solve(
     board: str,
     ranges: tuple[np.ndarray, np.ndarray],
@@ -38,6 +49,7 @@ def solve(
     trace, EVs, hand lists and starting-street strategies."""
     if not available():
         raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
+    _check_fresh()
     spec = {
         "board": board,
         "pot": pot,
@@ -53,10 +65,10 @@ def solve(
         spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"
         spec_path.write_text(json.dumps(spec))
         proc = subprocess.run(
-            [str(BINARY), str(spec_path), str(out_path)],
-            stderr=None if verbose else subprocess.PIPE,
-            text=True,
+            [str(BINARY), str(spec_path), str(out_path)], stderr=subprocess.PIPE, text=True
         )
+        if verbose:
+            print(proc.stderr, end="")
         if proc.returncode != 0:
-            raise RuntimeError(f"postflop-rs failed: {proc.stderr}")
+            raise RuntimeError(f"postflop-rs failed: {proc.stderr.strip()}")
         return json.loads(out_path.read_text())

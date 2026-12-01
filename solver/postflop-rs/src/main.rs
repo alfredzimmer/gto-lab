@@ -122,13 +122,24 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(2);
     });
-    if spec.oop.len() != 1326 || spec.ip.len() != 1326 {
-        eprintln!("oop and ip must each have 1326 weights");
+    let fail = |msg: String| -> ! {
+        eprintln!("{msg}");
         std::process::exit(2);
+    };
+    if spec.oop.len() != 1326 || spec.ip.len() != 1326 {
+        fail("oop and ip must each have 1326 weights".into());
+    }
+    if spec.iterations == 0 || spec.report_every == 0 {
+        fail("iterations and report_every must be at least 1".into());
+    }
+    for (len, street) in [(3, "flop"), (4, "turn"), (5, "river")] {
+        if board.len() <= len && !spec.bet_tree.streets.contains_key(street) {
+            fail(format!("bet_tree has no \"{street}\" entry, which this board reaches"));
+        }
     }
 
     let t0 = Instant::now();
-    let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree }.build(&board);
+    let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len() }.build(&board);
     let mut stats = TreeStats::default();
     count(&root, &mut stats);
     let mut solver = solver::Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root).unwrap_or_else(|e| {
@@ -147,10 +158,12 @@ fn main() {
 
     let start = Instant::now();
     let mut trace = Vec::new();
+    let mut br = [0f64; 2];
     for t in 1..=spec.iterations {
         solver.iterate();
         if t % spec.report_every == 0 || t == spec.iterations {
-            let (_, bb, pct) = solver.exploitability();
+            let (b, bb, pct) = solver.exploitability();
+            br = b;
             let secs = start.elapsed().as_secs_f64();
             eprintln!("iter {t:5}  {secs:8.1}s  exploitability {bb:.4} bb = {pct:.3}% pot");
             trace.push(Report { iteration: t, seconds: secs, bb, pct_pot: pct });
@@ -160,7 +173,6 @@ fn main() {
         }
     }
 
-    let (br, _, _) = solver.exploitability();
     let mut nodes = Vec::new();
     collect(&solver.root, &solver, &mut nodes);
     let out = Output {

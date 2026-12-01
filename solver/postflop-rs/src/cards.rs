@@ -40,7 +40,7 @@ pub fn card_str(c: u8) -> String {
 
 pub fn parse_board(s: &str) -> Result<Vec<u8>, String> {
     let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-    if s.len() % 2 != 0 || !(6..=10).contains(&s.len()) {
+    if !s.is_ascii() || s.len() % 2 != 0 || !(6..=10).contains(&s.len()) {
         return Err(format!("board must be 3-5 cards, got {s:?}"));
     }
     let cards: Vec<u8> = (0..s.len())
