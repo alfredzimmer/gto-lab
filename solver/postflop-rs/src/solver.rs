@@ -29,7 +29,7 @@ pub struct Hands {
 }
 
 impl Hands {
-    fn new(weights: &[f64], board: &[u8]) -> Hands {
+    pub fn new(weights: &[f64], board: &[u8]) -> Hands {
         let bmask = board_mask(board);
         let mut h = Hands { combo: vec![], c1: vec![], c2: vec![], w: vec![], mask: vec![] };
         for (i, &(a, b)) in combos().iter().enumerate() {

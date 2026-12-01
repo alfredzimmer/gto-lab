@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
 use crate::api::Session;
+use crate::cards::parse_board;
 
 thread_local! {
     static LAST_PANIC: RefCell<String> = const { RefCell::new(String::new()) };
@@ -57,4 +58,25 @@ impl WasmSolver {
     pub fn output(&self) -> String {
         self.session.output_json(0.0)
     }
+}
+
+#[derive(serde::Deserialize)]
+struct EquitySpec {
+    board: String,
+    oop: Vec<f64>,
+    ip: Vec<f64>,
+}
+
+/// Range-vs-range equity per hand (see equity.rs). `spec` is
+/// {board, oop: [1326], ip: [1326]}; returns {hands: [[combo]..], equity: [[eq]..]}.
+#[wasm_bindgen]
+pub fn range_equity(spec: &str) -> Result<String, JsValue> {
+    let s: EquitySpec = serde_json::from_str(spec).map_err(|e| JsValue::from_str(&format!("bad spec: {e}")))?;
+    if s.oop.len() != 1326 || s.ip.len() != 1326 {
+        return Err(JsValue::from_str("oop and ip must each have 1326 weights"));
+    }
+    let board = parse_board(&s.board).map_err(|e| JsValue::from_str(&e))?;
+    let r = crate::equity::range_equity(&board, [&s.oop, &s.ip]).map_err(|e| JsValue::from_str(&e))?;
+    let round = |v: &Vec<f64>| -> Vec<f64> { v.iter().map(|x| (x * 1e4).round() / 1e4).collect() };
+    Ok(serde_json::json!({ "hands": r.hands, "equity": [round(&r.equity[0]), round(&r.equity[1])] }).to_string())
 }

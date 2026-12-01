@@ -73,3 +73,39 @@ export function solveInBrowser(
     },
   };
 }
+
+/* ---------- range equity (separate worker, never waits behind a solve) ---------- */
+
+export interface EquityOutput {
+  /** combo indices per player */
+  hands: [number[], number[]];
+  /** equity per hand, 0..1 (NaN when the hand meets no live opponent hand) */
+  equity: [number[], number[]];
+}
+
+let equityWorker: Worker | null = null;
+let equityId = 1_000_000;
+
+/** Each player's per-hand equity vs the other's weighted range on `board`. */
+export function rangeEquityInBrowser(spec: {
+  board: string;
+  oop: number[];
+  ip: number[];
+}): Promise<EquityOutput> {
+  equityWorker ??= new Worker(new URL("./solver.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  const w = equityWorker;
+  const id = equityId++;
+  return new Promise((resolve, reject) => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.data.id !== id) return;
+      w.removeEventListener("message", onMessage);
+      if (e.data.type === "done")
+        resolve(JSON.parse(e.data.output) as EquityOutput);
+      else reject(new Error(e.data.message));
+    };
+    w.addEventListener("message", onMessage);
+    w.postMessage({ id, spec, kind: "equity" });
+  });
+}
