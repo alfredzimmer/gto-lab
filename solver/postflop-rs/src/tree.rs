@@ -35,6 +35,8 @@ pub enum Node {
         folder: usize,
         inv: [f64; 2],
         board: Vec<u8>,
+        /// Showdown table index, assigned by the solver.
+        sd: u32,
     },
     Chance {
         board_len: usize,
@@ -48,6 +50,8 @@ pub enum Node {
         player: usize,
         actions: Vec<String>,
         children: Vec<Node>,
+        /// Board size at this node (3 flop, 4 turn, 5 river).
+        street: u8,
         path: String,
         /// Action history; only set on the starting street (empty after a
         /// chance node) to save memory on large trees.
@@ -153,6 +157,7 @@ impl<'a> Builder<'a> {
             player: s.to_act,
             actions: acts.into_iter().map(|(l, _)| l).collect(),
             children,
+            street: s.board.len() as u8,
             path: s.path.clone(),
             regret: crate::store::Store::Full(Vec::new()),
             strat: crate::store::Store::Full(Vec::new()),
@@ -170,7 +175,7 @@ impl<'a> Builder<'a> {
             format!("{} {}", s.path, label)
         };
         if label == "f" {
-            return Node::Terminal { showdown: false, folder: p, inv: s.inv, board: s.board.clone() };
+            return Node::Terminal { showdown: false, folder: p, inv: s.inv, board: Vec::new(), sd: 0 };
         }
         let mut inv = s.inv;
         let mut street_inv = s.street_inv;
@@ -193,7 +198,7 @@ impl<'a> Builder<'a> {
 
     fn next_street(&self, board: &[u8], inv: [f64; 2]) -> Node {
         if board.len() == 5 {
-            return Node::Terminal { showdown: true, folder: 0, inv, board: board.to_vec() };
+            return Node::Terminal { showdown: true, folder: 0, inv, board: board.to_vec(), sd: 0 };
         }
         let all_in = inv[0].max(inv[1]) >= self.stack - EPS;
         // Swaps that map this board onto itself.

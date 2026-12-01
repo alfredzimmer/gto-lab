@@ -5,11 +5,13 @@
 //! Differences from the reference are performance only:
 //! - showdowns use an O(H) two-pointer sweep over hands sorted by strength
 //!   with a 52-entry per-card blocker sum, instead of (52, H) prefix sums;
-//! - chance-node children are traversed in parallel (rayon);
+//! - chance-node children are traversed in parallel (rayon); values are
+//!   combined in a fixed order, so runs are deterministic;
 //! - a dealt card that is a suit-swapped copy of another is not solved;
 //!   its values are read from the other child with hands relabelled
 //!   (see iso.rs);
-//! - regrets and strategy sums are stored as f32.
+//! - regrets and strategy sums are f32, or 16-bit when `compress` is set
+//!   (store.rs).
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -53,12 +55,24 @@ impl Hands {
     }
 }
 
+/// One hand in a showdown table: strength, hand index, and its cards
+/// inline so the sweeps don't chase three more arrays.
+#[derive(Clone, Copy)]
+struct Entry {
+    s: u32,
+    i: u16,
+    c1: u8,
+    c2: u8,
+}
+
 /// Per 5-card board: each player's unblocked hands sorted by strength.
 struct Showdown {
-    sorted: [Vec<(u32, u32)>; 2],
+    sorted: [Vec<Entry>; 2],
 }
 
 pub struct Discount {
+    /// iteration (1-based); also seeds 16-bit stochastic rounding
+    t: u32,
     pos: f32,
     neg: f32,
     strat: f32,
@@ -75,6 +89,7 @@ impl Discount {
         }
         let tg = (t - k) as f64;
         Discount {
+            t,
             pos: (prev.powf(ALPHA) / (prev.powf(ALPHA) + 1.0)) as f32,
             neg: BETA as f32,
             strat: (tg / (tg + 1.0)).powf(GAMMA) as f32,
@@ -86,7 +101,7 @@ pub struct Solver {
     pub pot: f64,
     pub hands: [Hands; 2],
     same: [Vec<i32>; 2],
-    showdowns: HashMap<u64, Showdown>,
+    showdowns: Vec<Showdown>,
     pub root: Node,
     pub iterations: u32,
     norm: f64,
@@ -115,34 +130,55 @@ fn regret_match(r: &[f32], n_actions: usize, h: usize) -> Vec<f32> {
     out
 }
 
+/// Map over a decision node's children: in parallel on the flop and turn
+/// (native builds), sequentially on the river where subtrees are small.
+/// Results come back in child order either way.
+fn par_children<I, T, F>(it: I, parallel: bool, f: F) -> Vec<Vec<f32>>
+where
+    I: Iterator<Item = T>,
+    T: Send,
+    F: Fn(T) -> Vec<f32> + Sync + Send,
+{
+    #[cfg(feature = "parallel")]
+    if parallel {
+        let items: Vec<T> = it.collect();
+        return items.into_par_iter().map(f).collect();
+    }
+    let _ = parallel;
+    it.map(f).collect()
+}
+
 fn board_mask(board: &[u8]) -> u64 {
     board.iter().fold(0, |m, &c| m | 1 << c)
 }
 
 impl Solver {
-    pub fn new(board: &[u8], ranges: [&[f64]; 2], pot: f64, mut root: Node, swaps: &[[u8; 2]], compress: bool) -> Result<Solver, String> {
+    /// `swaps`: suit swaps with their combo permutations, from
+    /// `iso::range_swaps` (the same list, in the same order, the tree was
+    /// built with).
+    pub fn new(board: &[u8], ranges: [&[f64]; 2], pot: f64, mut root: Node, swaps: &[([u8; 2], Vec<u16>)], compress: bool) -> Result<Solver, String> {
         let hands = [Hands::new(ranges[0], board), Hands::new(ranges[1], board)];
-        let mut same: [Vec<i32>; 2] = [vec![], vec![]];
-        for p in 0..2 {
-            let pos: HashMap<u16, i32> =
-                hands[1 - p].combo.iter().enumerate().map(|(j, &c)| (c, j as i32)).collect();
-            same[p] = hands[p].combo.iter().map(|c| *pos.get(c).unwrap_or(&-1)).collect();
+        // combo -> hand index, per player (-1 = not in range)
+        let pos: [Vec<i32>; 2] = [0, 1].map(|p| {
+            let mut v = vec![-1i32; 1326];
+            for (j, &c) in hands[p].combo.iter().enumerate() {
+                v[c as usize] = j as i32;
+            }
+            v
+        });
+        let same = [0, 1].map(|p| hands[p].combo.iter().map(|&c| pos[1 - p][c as usize]).collect());
+        let mut hand_perm = Vec::with_capacity(swaps.len());
+        for (_, cp) in swaps {
+            let perm = [0, 1].map(|p| hands[p].combo.iter().map(|&c| pos[p][cp[c as usize] as usize]).collect::<Vec<i32>>());
+            // Exactly symmetric ranges map every in-range hand into the range.
+            if perm.iter().flatten().any(|&j| j < 0) {
+                return Err("a suit swap maps a hand outside the range".into());
+            }
+            hand_perm.push(perm.map(|v| v.into_iter().map(|j| j as u32).collect()));
         }
-        let mut s = Solver { pot, hands, same, showdowns: HashMap::new(), root: Node::Chance { board_len: 0, children: vec![], iso: vec![] }, iterations: 0, norm: 0.0, hand_perm: vec![], compress };
+        let mut s = Solver { pot, hands, same, showdowns: Vec::new(), root: Node::Chance { board_len: 0, children: vec![], iso: vec![] }, iterations: 0, norm: 0.0, hand_perm, compress };
         if s.hands[0].len() == 0 || s.hands[1].len() == 0 {
             return Err("ranges are empty after removing board cards".into());
-        }
-        for &sw in swaps {
-            let cp = crate::iso::combo_perm(sw);
-            let mut pair: [Vec<u32>; 2] = [vec![], vec![]];
-            for p in 0..2 {
-                let h = &s.hands[p];
-                let pos: HashMap<u16, u32> = h.combo.iter().enumerate().map(|(j, &c)| (c, j as u32)).collect();
-                for &c in &h.combo {
-                    pair[p].push(*pos.get(&cp[c as usize]).ok_or("a suit swap maps a hand outside the range")?);
-                }
-            }
-            s.hand_perm.push(pair);
         }
         let w1: Vec<f32> = s.hands[1].w.clone();
         let cs = s.compat_sum(0, &w1);
@@ -150,24 +186,31 @@ impl Solver {
         if s.norm <= 0.0 {
             return Err("every pair of hands shares a card; nothing to solve".into());
         }
-        let mut boards = Vec::new();
-        s.init(&mut root, &mut boards);
-        for b in boards {
-            s.add_showdown(&b);
-        }
+        let mut index: HashMap<u64, u32> = HashMap::new();
+        s.init(&mut root, &mut index);
         s.root = root;
         Ok(s)
     }
 
-    fn init(&self, node: &mut Node, boards: &mut Vec<Vec<u8>>) {
+    fn init(&mut self, node: &mut Node, index: &mut HashMap<u64, u32>) {
         match node {
-            Node::Terminal { showdown: true, board, .. } => {
-                boards.push(board.clone());
+            Node::Terminal { showdown: true, board, sd, .. } => {
+                let key = board_mask(board);
+                *sd = match index.get(&key) {
+                    Some(&i) => i,
+                    None => {
+                        let i = self.showdowns.len() as u32;
+                        self.showdowns.push(self.showdown_table(board));
+                        index.insert(key, i);
+                        i
+                    }
+                };
+                *board = Vec::new(); // only needed to build the table
             }
             Node::Terminal { .. } => {}
             Node::Chance { children, .. } => {
                 for (_, c) in children.iter_mut() {
-                    self.init(c, boards);
+                    self.init(c, index);
                 }
             }
             Node::Decision { player, actions, children, regret, strat, .. } => {
@@ -175,30 +218,27 @@ impl Solver {
                 *regret = Store::zeros(n, self.compress, true);
                 *strat = Store::zeros(n, self.compress, false);
                 for c in children.iter_mut() {
-                    self.init(c, boards);
+                    self.init(c, index);
                 }
             }
         }
     }
 
-    fn add_showdown(&mut self, board: &[u8]) {
+    fn showdown_table(&self, board: &[u8]) -> Showdown {
         let key = board_mask(board);
-        if self.showdowns.contains_key(&key) {
-            return;
-        }
         let sorted = [0, 1].map(|p| {
             let h = &self.hands[p];
-            let mut v: Vec<(u32, u32)> = (0..h.len())
+            let mut v: Vec<Entry> = (0..h.len())
                 .filter(|&i| h.mask[i] & key == 0)
                 .map(|i| {
                     let cards = [h.c1[i], h.c2[i], board[0], board[1], board[2], board[3], board[4]];
-                    (strength(&cards), i as u32)
+                    Entry { s: strength(&cards), i: i as u16, c1: h.c1[i], c2: h.c2[i] }
                 })
                 .collect();
-            v.sort_unstable();
+            v.sort_unstable_by_key(|e| (e.s, e.i));
             v
         });
-        self.showdowns.insert(key, Showdown { sorted });
+        Showdown { sorted }
     }
 
     // ---------- terminals ----------
@@ -225,51 +265,87 @@ impl Solver {
             .collect()
     }
 
-    fn terminal(&self, showdown: bool, folder: usize, inv: &[f64; 2], board: &[u8], p: usize, r_opp: &[f32]) -> Vec<f32> {
+    /// `payoff` times the opponent reach compatible with each of p's hands
+    /// (compat_sum fused with the scaling: one pass, one allocation).
+    fn fold_values(&self, p: usize, r_opp: &[f32], payoff: f64) -> Vec<f32> {
+        let (mine, opp) = (&self.hands[p], &self.hands[1 - p]);
+        let mut per_card = [0f64; 52];
+        let mut total = 0f64;
+        for ((&r, &a), &b) in r_opp.iter().zip(&opp.c1).zip(&opp.c2) {
+            if r == 0.0 {
+                continue; // most deep-tree reach entries are zero
+            }
+            let r = r as f64;
+            total += r;
+            per_card[a as usize] += r;
+            per_card[b as usize] += r;
+        }
+        if total == 0.0 {
+            return vec![0f32; mine.len()];
+        }
+        let same = &self.same[p];
+        (0..mine.len())
+            .map(|i| {
+                let mut v = total - per_card[mine.c1[i] as usize] - per_card[mine.c2[i] as usize];
+                if same[i] >= 0 {
+                    v += r_opp[same[i] as usize] as f64;
+                }
+                (payoff * v) as f32
+            })
+            .collect()
+    }
+
+    fn terminal(&self, showdown: bool, folder: usize, inv: &[f64; 2], sd: u32, p: usize, r_opp: &[f32]) -> Vec<f32> {
         let o = 1 - p;
         if !showdown {
             let payoff = if folder == o { self.pot / 2.0 + inv[o] } else { -(self.pot / 2.0 + inv[p]) };
-            return self.compat_sum(p, r_opp).iter().map(|v| (payoff * v) as f32).collect();
+            return self.fold_values(p, r_opp, payoff);
         }
-        let sd = &self.showdowns[&board_mask(board)];
-        let (mine, opp) = (&self.hands[p], &self.hands[o]);
+        // No opponent hand gets here (common once the strategy stops taking a
+        // line): every value is exactly zero, skip the sweeps.
+        if r_opp.iter().all(|&r| r == 0.0) {
+            return vec![0f32; self.hands[p].len()];
+        }
+        let sd = &self.showdowns[sd as usize];
         let (sm, so) = (&sd.sorted[p], &sd.sorted[o]);
         let win_amt = self.pot / 2.0 + inv[0];
-        let mut out = vec![0f32; mine.len()];
+        let mut out = vec![0f32; self.hands[p].len()];
         let mut win = vec![0f64; sm.len()];
 
         // Ascending sweep: opponent hands strictly weaker.
         let mut card = [0f64; 52];
         let mut total = 0f64;
         let mut j = 0;
-        for (k, &(s, i)) in sm.iter().enumerate() {
-            while j < so.len() && so[j].0 < s {
-                let q = so[j].1 as usize;
-                let r = r_opp[q] as f64;
-                total += r;
-                card[opp.c1[q] as usize] += r;
-                card[opp.c2[q] as usize] += r;
+        for (k, e) in sm.iter().enumerate() {
+            while j < so.len() && so[j].s < e.s {
+                let q = so[j];
                 j += 1;
+                let r = r_opp[q.i as usize] as f64;
+                if r != 0.0 {
+                    total += r;
+                    card[q.c1 as usize] += r;
+                    card[q.c2 as usize] += r;
+                }
             }
-            let i = i as usize;
-            win[k] = total - card[mine.c1[i] as usize] - card[mine.c2[i] as usize];
+            win[k] = total - card[e.c1 as usize] - card[e.c2 as usize];
         }
         // Descending sweep: opponent hands strictly stronger.
         card = [0f64; 52];
         total = 0.0;
         let mut j = so.len();
-        for (k, &(s, i)) in sm.iter().enumerate().rev() {
-            while j > 0 && so[j - 1].0 > s {
-                let q = so[j - 1].1 as usize;
-                let r = r_opp[q] as f64;
-                total += r;
-                card[opp.c1[q] as usize] += r;
-                card[opp.c2[q] as usize] += r;
+        for (k, e) in sm.iter().enumerate().rev() {
+            while j > 0 && so[j - 1].s > e.s {
                 j -= 1;
+                let q = so[j];
+                let r = r_opp[q.i as usize] as f64;
+                if r != 0.0 {
+                    total += r;
+                    card[q.c1 as usize] += r;
+                    card[q.c2 as usize] += r;
+                }
             }
-            let i = i as usize;
-            let lose = total - card[mine.c1[i] as usize] - card[mine.c2[i] as usize];
-            out[i] = (win_amt * (win[k] - lose)) as f32;
+            let lose = total - card[e.c1 as usize] - card[e.c2 as usize];
+            out[e.i as usize] = (win_amt * (win[k] - lose)) as f32;
         }
         out
     }
@@ -312,59 +388,58 @@ impl Solver {
     /// `reach[q]` is player q's reach vector; returns p's counterfactual values.
     pub fn cfr(&self, node: &mut Node, p: usize, reach: [&[f32]; 2], d: &Discount) -> Vec<f32> {
         match node {
-            Node::Terminal { showdown, folder, inv, board } => self.terminal(*showdown, *folder, inv, board, p, reach[1 - p]),
+            Node::Terminal { showdown, folder, inv, sd, .. } => self.terminal(*showdown, *folder, inv, *sd, p, reach[1 - p]),
             Node::Chance { board_len, children, iso } => {
                 let f = |(card, child): &mut (u8, Node)| {
                     let (r0, r1) = (self.mask_reach(0, reach[0], *card), self.mask_reach(1, reach[1], *card));
                     self.cfr(child, p, [&r0, &r1], d)
                 };
-                // Parallel natively; sequential in WASM. Summation order is the
-                // same either way (combine_chance sums in card order).
+                // Parallel natively; sequential in WASM. combine_chance sums
+                // in a fixed order either way.
                 #[cfg(feature = "parallel")]
                 let vals: Vec<Vec<f32>> = children.par_iter_mut().map(f).collect();
                 #[cfg(not(feature = "parallel"))]
                 let vals: Vec<Vec<f32>> = children.iter_mut().map(f).collect();
                 self.combine_chance(p, *board_len, children, iso, vals)
             }
-            Node::Decision { player, actions, children, regret, strat, .. } => {
+            Node::Decision { player, actions, children, regret, strat, street, .. } => {
                 let a = *player;
                 let na = actions.len();
                 let h = self.hands[a].len();
-                let mut rg = regret.load();
-                let sigma = regret_match(&rg, na, h);
+                let sigma = regret_match(&regret.read(), na, h);
+                // Each child sees the acting player's reach times that action's row.
+                let f = |(k, child): (usize, &mut Node)| {
+                    let rk: Vec<f32> = reach[a].iter().zip(&sigma[k * h..(k + 1) * h]).map(|(&r, &s)| r * s).collect();
+                    let mut r = reach;
+                    r[a] = &rk;
+                    self.cfr(child, p, r, d)
+                };
+                let vals: Vec<Vec<f32>> = par_children(children.iter_mut().enumerate(), *street < 5, f);
                 if a == p {
-                    let mut vals: Vec<Vec<f32>> = Vec::with_capacity(na);
-                    for (k, child) in children.iter_mut().enumerate() {
-                        let rp: Vec<f32> = (0..h).map(|i| reach[p][i] * sigma[k * h + i]).collect();
-                        let mut r = reach;
-                        r[p] = &rp;
-                        vals.push(self.cfr(child, p, r, d));
-                    }
                     let mut node_v = vec![0f32; h];
                     for k in 0..na {
                         for i in 0..h {
                             node_v[i] += sigma[k * h + i] * vals[k][i];
                         }
                     }
-                    let mut st = strat.load();
-                    for k in 0..na {
-                        for i in 0..h {
-                            let idx = k * h + i;
-                            let old = rg[idx];
-                            rg[idx] = old * if old > 0.0 { d.pos } else { d.neg } + vals[k][i] - node_v[i];
-                            st[idx] = st[idx] * d.strat + reach[p][i] * sigma[idx];
+                    regret.update(d.t as u64, |rg| {
+                        for (row, v) in rg.chunks_exact_mut(h).zip(&vals) {
+                            for ((x, &vk), &nv) in row.iter_mut().zip(v).zip(&node_v) {
+                                *x = *x * if *x > 0.0 { d.pos } else { d.neg } + vk - nv;
+                            }
                         }
-                    }
-                    regret.save(rg);
-                    strat.save(st);
+                    });
+                    strat.update(d.t as u64, |st| {
+                        for (row, sg) in st.chunks_exact_mut(h).zip(sigma.chunks_exact(h)) {
+                            for ((x, &s), &r) in row.iter_mut().zip(sg).zip(reach[p]) {
+                                *x = *x * d.strat + r * s;
+                            }
+                        }
+                    });
                     node_v
                 } else {
                     let mut out = vec![0f32; self.hands[p].len()];
-                    for (k, child) in children.iter_mut().enumerate() {
-                        let ro: Vec<f32> = (0..h).map(|i| reach[a][i] * sigma[k * h + i]).collect();
-                        let mut r = reach;
-                        r[a] = &ro;
-                        let v = self.cfr(child, p, r, d);
+                    for v in vals {
                         for (x, y) in out.iter_mut().zip(v) {
                             *x += y;
                         }
@@ -394,7 +469,7 @@ impl Solver {
 
     fn value(&self, node: &Node, p: usize, reach: [&[f32]; 2], br: bool) -> Vec<f32> {
         match node {
-            Node::Terminal { showdown, folder, inv, board } => self.terminal(*showdown, *folder, inv, board, p, reach[1 - p]),
+            Node::Terminal { showdown, folder, inv, sd, .. } => self.terminal(*showdown, *folder, inv, *sd, p, reach[1 - p]),
             Node::Chance { board_len, children, iso } => {
                 let f = |(card, child): &(u8, Node)| {
                     let (r0, r1) = (self.mask_reach(0, reach[0], *card), self.mask_reach(1, reach[1], *card));
@@ -406,23 +481,29 @@ impl Solver {
                 let vals: Vec<Vec<f32>> = children.iter().map(f).collect();
                 self.combine_chance(p, *board_len, children, iso, vals)
             }
-            Node::Decision { player, actions, children, strat, .. } => {
+            Node::Decision { player, actions, children, strat, street, .. } => {
                 let a = *player;
                 let na = actions.len();
                 let h = self.hands[a].len();
-                let sigma = Self::average_strategy(&strat.load(), na, h);
+                let sigma = Self::average_strategy(&strat.read(), na, h);
                 let hp = self.hands[p].len();
+                let f = |(k, child): (usize, &Node)| {
+                    if a == p {
+                        return self.value(child, p, reach, br);
+                    }
+                    let rk: Vec<f32> = reach[a].iter().zip(&sigma[k * h..(k + 1) * h]).map(|(&r, &s)| r * s).collect();
+                    let mut r = reach;
+                    r[a] = &rk;
+                    self.value(child, p, r, br)
+                };
+                let vals: Vec<Vec<f32>> = par_children(children.iter().enumerate(), *street < 5, f);
                 let mut out = vec![if a == p && br { f32::NEG_INFINITY } else { 0.0 }; hp];
-                for (k, child) in children.iter().enumerate() {
+                for (k, v) in vals.into_iter().enumerate() {
                     if a != p {
-                        let ro: Vec<f32> = (0..h).map(|i| reach[a][i] * sigma[k * h + i]).collect();
-                        let mut r = reach;
-                        r[a] = &ro;
-                        for (x, y) in out.iter_mut().zip(self.value(child, p, r, br)) {
+                        for (x, y) in out.iter_mut().zip(v) {
                             *x += y;
                         }
                     } else {
-                        let v = self.value(child, p, reach, br);
                         for i in 0..hp {
                             if br {
                                 out[i] = out[i].max(v[i]);

@@ -97,7 +97,7 @@ fn count(node: &Node, s: &mut TreeStats, hands: [usize; 2], bytes_per_cell: usiz
 fn collect(node: &Node, out: &mut Vec<NodeOut>, hands: [usize; 2]) {
     if let Node::Decision { player, actions, children, strat, path, .. } = node {
         let h = hands[*player];
-        let sigma = Solver::average_strategy(&strat.load(), actions.len(), h);
+        let sigma = Solver::average_strategy(&strat.read(), actions.len(), h);
         out.push(NodeOut {
             path: path.clone(),
             player: *player,
@@ -136,11 +136,9 @@ impl Session {
         }
         // Only swaps that also fix the starting board: the history before a
         // chance node is symmetric only under those.
-        let swaps: Vec<[u8; 2]> = crate::iso::range_swaps([&spec.oop, &spec.ip])
-            .into_iter()
-            .filter(|&sw| spec.isomorphism && crate::iso::fixes_board(sw, &board))
-            .collect();
-        let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len(), swaps: &swaps }
+        let swaps = if spec.isomorphism { crate::iso::range_swaps([&spec.oop, &spec.ip], &board) } else { vec![] };
+        let swap_pairs: Vec<[u8; 2]> = swaps.iter().map(|(sw, _)| *sw).collect();
+        let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len(), swaps: &swap_pairs }
             .build(&board);
         let solver = Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root, &swaps, spec.compress)?;
         let mut stats = TreeStats::default();
