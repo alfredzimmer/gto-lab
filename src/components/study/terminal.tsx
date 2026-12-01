@@ -8,7 +8,7 @@
  */
 
 import { useState } from "react";
-import { type EquityCurve, valueAt } from "@/lib/gto/equity-chart";
+import { type EquityCurve, pointAt } from "@/lib/gto/equity-chart";
 
 /* ---------- primitives ---------- */
 
@@ -671,9 +671,9 @@ const EQ_PAD = { l: 30, r: 8, t: 8, b: 18 };
 
 /**
  * Two equity distribution curves (one per player): each range's hands sorted
- * strongest first, x = share of range, y = equity vs the other range. Higher
- * curve = range advantage; a higher left end = nuts advantage. Crosshair
- * tooltip on hover; the legend carries each player's average and nut share.
+ * weakest (left) to strongest (right), x = share of range, y = equity vs the
+ * other range. Higher curve = range advantage; a higher right end = nuts
+ * advantage. The crosshair tooltip names each player's hand at that point.
  */
 export function EquityChart({ series }: { series: EquitySeries[] }) {
   const [hoverX, setHoverX] = useState<number | null>(null);
@@ -755,7 +755,7 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
               fontSize="8"
               fill="var(--color-ink-3)"
             >
-              {x === 0 ? "strongest" : x === 1 ? "weakest" : "50% of range"}
+              {x === 0 ? "weakest" : x === 1 ? "strongest" : "50% of range"}
             </text>
           ))}
           {series.map((s) => (
@@ -766,7 +766,7 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
               strokeWidth="2"
               strokeLinejoin="round"
               points={s.curve.points
-                .map(([x, y]) => `${sx(x)},${sy(y)}`)
+                .map((pt) => `${sx(pt.x)},${sy(pt.y)}`)
                 .join(" ")}
             />
           ))}
@@ -780,12 +780,12 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
                 stroke="var(--color-ink-3)"
               />
               {series.map((s) => {
-                const v = valueAt(s.curve, hoverX);
-                return Number.isFinite(v) ? (
+                const pt = pointAt(s.curve, hoverX);
+                return pt ? (
                   <circle
                     key={s.name}
                     cx={sx(hoverX)}
-                    cy={sy(v)}
+                    cy={sy(pt.y)}
                     r="3.5"
                     fill={s.color}
                     stroke="var(--color-surface-1)"
@@ -806,7 +806,7 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
             }
           >
             <div className="text-ink-3 font-mono">
-              top {(hoverX * 100).toFixed(0)}% of range
+              stronger than {(hoverX * 100).toFixed(0)}% of range
             </div>
             {series.map((s) => (
               <div key={s.name} className="flex items-center gap-1.5">
@@ -816,14 +816,34 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
                   style={{ background: s.color }}
                 />
                 <span className="text-ink">{s.name}</span>
-                <span className="font-mono tabular-nums text-ink-2">
-                  {pct(valueAt(s.curve, hoverX))}
-                </span>
+                {(() => {
+                  const pt = pointAt(s.curve, hoverX);
+                  return pt ? (
+                    <>
+                      <span className="font-mono font-semibold text-ink">
+                        {prettyHand(pt.hand)}
+                      </span>
+                      <span className="font-mono tabular-nums text-ink-2">
+                        {pct(pt.y)}
+                      </span>
+                    </>
+                  ) : null;
+                })()}
               </div>
             ))}
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+const SUIT_GLYPH: Record<string, string> = { s: "♠", h: "♥", d: "♦", c: "♣" };
+
+/** "8s5s" -> "8♠5♠" */
+function prettyHand(h: string): string {
+  return h.replace(
+    /([2-9TJQKA])([shdc])/g,
+    (_, r: string, su: string) => r + SUIT_GLYPH[su],
   );
 }

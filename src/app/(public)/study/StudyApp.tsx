@@ -35,6 +35,7 @@ import {
   actionInfo,
   boardCards,
   describeBetTree,
+  displayCombo,
   loadIndex,
   loadSolution,
   postflopGrid,
@@ -72,6 +73,7 @@ import {
   solveInBrowser,
 } from "@/lib/gto/solver-client";
 import {
+  COMBO_STRINGS,
   type SolveSpec,
   cardInt,
   comboIndex,
@@ -316,7 +318,9 @@ export default function StudyApp() {
       .then((out: EquityOutput) => {
         if (stale) return;
         const curves = [0, 1].map((p) =>
-          equityCurve(out.hands[p], out.equity[p], weights[p]),
+          equityCurve(out.hands[p], out.equity[p], weights[p], (c) =>
+            displayCombo(COMBO_STRINGS[c]),
+          ),
         ) as [EquityCurve, EquityCurve];
         setEquity({ key: equityKey, curves });
       })
