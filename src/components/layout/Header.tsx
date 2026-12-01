@@ -5,9 +5,9 @@ import { usePathname } from "next/navigation";
 
 /** Task-first navigation (docs/design/03-information-architecture.md). */
 const NAV = [
-  { name: "Study", href: "/preflop", match: ["/preflop", "/postflop"] },
-  { name: "Practice", href: "/trainer", match: ["/trainer"] },
-  { name: "Play", href: "/play", match: ["/play"] },
+  { name: "Study", href: "/study" },
+  { name: "Practice", href: "/trainer" },
+  { name: "Play", href: "/play" },
 ] as const;
 
 export default function Header() {
@@ -15,27 +15,31 @@ export default function Header() {
   const hu = pathname === "/ranges";
 
   return (
-    <header className="sticky top-0 z-50 border-b border-line bg-surface-0/95 backdrop-blur">
-      <div className="container mx-auto px-3 sm:px-6 h-12 sm:h-14 flex items-center gap-4 sm:gap-8">
+    <header className="sticky top-0 z-50 h-11 border-b border-line bg-surface-1">
+      <div className="h-full px-4 flex items-center gap-6">
         <Link
           href="/"
-          className="text-base font-semibold text-ink rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-ink rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
+          <span
+            aria-hidden
+            className="inline-block w-2 h-2 rounded-full bg-accent"
+          />
           GTO Lab
         </Link>
 
-        <nav aria-label="Main" className="flex items-center gap-1">
+        <nav aria-label="Main" className="h-full flex items-stretch gap-5">
           {NAV.map((item) => {
-            const active = (item.match as readonly string[]).includes(pathname);
+            const active = pathname === item.href;
             return (
               <Link
                 key={item.name}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-chip text-xs sm:text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                className={`flex items-center border-b-2 text-[13px] font-medium transition-colors outline-none focus-visible:text-accent ${
                   active
-                    ? "bg-surface-2 text-ink"
-                    : "text-ink-2 hover:text-ink hover:bg-surface-1"
+                    ? "border-accent text-ink"
+                    : "border-transparent text-ink-2 hover:text-ink"
                 }`}
               >
                 {item.name}
@@ -48,11 +52,11 @@ export default function Header() {
           href="/ranges"
           aria-current={hu ? "page" : undefined}
           title="Explorer for the older heads-up Deep CFR model"
-          className={`ml-auto text-[11px] sm:text-xs rounded-chip px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          className={`ml-auto font-mono text-[11px] uppercase tracking-[0.12em] rounded-chip px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
             hu ? "text-ink bg-surface-2" : "text-ink-3 hover:text-ink-2"
           }`}
         >
-          HU model
+          [ HU model ]
         </Link>
       </div>
     </header>

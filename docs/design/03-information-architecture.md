@@ -1,5 +1,8 @@
 # 3. Information Architecture
 
+> Round 2 (`08-redesign-terminal.md`) merged the Preflop and Flop tabs into one
+> continuous `/study` line; the rest of this IA still applies.
+
 ## Top navigation (task-first)
 
 | Item | Route | Contents |

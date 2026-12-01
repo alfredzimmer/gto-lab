@@ -11,24 +11,25 @@
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 
-  /* Surfaces, from page background up to raised controls */
-  --color-surface-0: #0b0f17;
-  --color-surface-1: #121a27;
-  --color-surface-2: #1a2435;
-  --color-line: #243044;
-  --color-line-strong: #33415a;
+  /* Terminal palette (Hyperliquid-like): near-black teal surfaces separated
+     by 1px seams, one mint accent. */
+  --color-surface-0: #0a1216;
+  --color-surface-1: #0f1a1f;
+  --color-surface-2: #15242a;
+  --color-line: #1d2c32;
+  --color-line-strong: #2a3d44;
 
-  /* Text. ink-3 passes 4.5:1 on surface-0/1; don't use it on surface-2. */
-  --color-ink: #e6ebf2;
-  --color-ink-2: #a3afc2;
-  --color-ink-3: #7d8aa0;
+  /* Text. All three pass 4.5:1 on surface-0 and surface-1. */
+  --color-ink: #e8f1ef;
+  --color-ink-2: #97a6a3;
+  --color-ink-3: #829390;
 
   /* Meaning */
-  --color-accent: #38bdf8;
-  --color-warn: #fbbf24;
+  --color-accent: #50d2c1;
+  --color-warn: #f5c46b;
 
-  --radius-card: 8px;
-  --radius-chip: 4px;
+  --radius-card: 6px;
+  --radius-chip: 3px;
 
   /* Custom grid columns for card selector (13 ranks) */
   --grid-template-columns-13: repeat(13, minmax(0, 1fr));
