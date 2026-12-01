@@ -1,15 +1,17 @@
 "use client";
 
 /**
- * One continuous study line, preflop through the flop (docs/design/08):
- * walk preflop; when the hand reaches a solved flop pot, pick a flop in the
- * same strip and keep going. Rewind to any earlier action from the strip.
+ * One continuous study line, preflop through the river (docs/design/08):
+ * walk preflop; when the hand reaches a solved flop pot, deal a flop from the
+ * library and keep going; when a street's action closes, deal the next card
+ * and it is re-solved in the browser (WASM). Rewind from any card.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionLine,
   CardChip,
+  CardPicker,
   type GridAction,
   type GridCell,
   HandDetail,
@@ -17,6 +19,7 @@ import {
   type LineItem,
   Panel,
   RangeGrid,
+  SolveProgressBar,
   Stat,
   StrategyBook,
   ToAct,
@@ -50,8 +53,30 @@ import {
   toCallAt,
 } from "@/lib/gto/preflop";
 import { COMBOS_PER_KIND, handClasses } from "@/lib/gto/ranges";
+import { solveInBrowser } from "@/lib/gto/solver-client";
+import { nextStreetSpec, toSolution } from "@/lib/gto/streets";
 
 const CLASSES = handClasses();
+const STREET_NAME: Record<number, string> = {
+  3: "Flop",
+  4: "Turn",
+  5: "River",
+};
+/** Re-solves stop at this exploitability (% of pot) or 400 iterations. */
+const RESOLVE_TARGET = 0.5;
+
+interface Street {
+  sol: IndexedSolution;
+  tokens: string[];
+}
+
+interface Solving {
+  street: string;
+  card: string;
+  iteration: number;
+  pctPot: number | null;
+  error?: string;
+}
 
 function preTaken(act: string): { text: string; color: string } {
   if (act === "f") return { text: "Fold", color: "var(--gto-fold)" };
@@ -74,9 +99,10 @@ export default function StudyApp() {
   const [indexFailed, setIndexFailed] = useState(false);
   const [pre, setPre] = useState<string[]>([]);
   const [flop, setFlop] = useState<string | null>(null);
-  const [post, setPost] = useState<string[]>([]);
-  const [sol, setSol] = useState<IndexedSolution | null>(null);
-  const [solError, setSolError] = useState<string | null>(null);
+  const [flopError, setFlopError] = useState<string | null>(null);
+  const [streets, setStreets] = useState<Street[]>([]);
+  const [solving, setSolving] = useState<Solving | null>(null);
+  const cancelSolve = useRef<(() => void) | null>(null);
   const [rangeSide, setRangeSide] = useState<0 | 1>(0);
 
   useEffect(() => {
@@ -98,25 +124,33 @@ export default function StudyApp() {
     [index, spot],
   );
 
-  // Load the chosen flop; ignore responses for a flop the user has left.
+  // Load the chosen library flop; ignore responses for a flop the user left.
   useEffect(() => {
-    setSol(null);
-    setSolError(null);
+    setStreets([]);
+    setFlopError(null);
     if (!spot || !flop) return;
     let stale = false;
     loadSolution(spot.id, flop)
-      .then((s) => !stale && setSol(s))
-      .catch((e) => !stale && setSolError(String(e)));
+      .then((s) => !stale && setStreets([{ sol: s, tokens: [] }]))
+      .catch((e) => !stale && setFlopError(String(e)));
     return () => {
       stale = true;
     };
   }, [spot, flop]);
 
+  const stopSolve = useCallback(() => {
+    cancelSolve.current?.();
+    cancelSolve.current = null;
+    setSolving(null);
+  }, []);
+  useEffect(() => () => cancelSolve.current?.(), []);
+
   const phase: "pre" | "pick" | "post" = !spot
     ? "pre"
-    : flop && sol
+    : streets.length
       ? "post"
       : "pick";
+  const cur = streets[streets.length - 1];
 
   /* ---- preflop derived ---- */
   const pReach = useMemo(
@@ -135,47 +169,108 @@ export default function StudyApp() {
     [tree, pre],
   );
 
-  /* ---- postflop derived ---- */
+  /* ---- postflop derived (current street) ---- */
   const sState = useMemo(
-    () => (sol ? postState(sol, post) : null),
-    [sol, post],
+    () => (cur ? postState(cur.sol, cur.tokens) : null),
+    [cur],
   );
   const sNode =
-    phase === "post" && sState?.kind === "decision" ? sState.node : null;
+    phase === "post" && !solving && sState?.kind === "decision"
+      ? sState.node
+      : null;
   const sReach = useMemo(
-    () => (sol ? postReach(sol, post) : null),
-    [sol, post],
+    () => (cur ? postReach(cur.sol, cur.tokens) : null),
+    [cur],
   );
   const sGrid = useMemo(
-    () => (sol && sNode && sReach ? postflopGrid(sol, sNode, sReach) : null),
-    [sol, sNode, sReach],
+    () =>
+      cur && sNode && sReach ? postflopGrid(cur.sol, sNode, sReach) : null,
+    [cur, sNode, sReach],
   );
   const sInfo = useMemo(
-    () => (sol && sNode ? actionInfo(sol, post, sNode) : []),
-    [sol, post, sNode],
+    () => (cur && sNode ? actionInfo(cur.sol, cur.tokens, sNode) : []),
+    [cur, sNode],
   );
+  const boardLen = cur ? cur.sol.sol.flop.length / 2 : 0;
+  const canDeal =
+    phase === "post" &&
+    sState?.kind === "street-over" &&
+    !sState.allIn &&
+    boardLen < 5;
 
   /* ---- navigation ---- */
-  const rewindPre = useCallback((n: number) => {
-    setPre((p) => p.slice(0, n));
-    setFlop(null);
-    setPost([]);
-  }, []);
+  const rewindPre = useCallback(
+    (n: number) => {
+      stopSolve();
+      setPre((p) => p.slice(0, n));
+      setFlop(null);
+      setStreets([]);
+    },
+    [stopSolve],
+  );
+  /** Keep streets[0..i] and cut street i's line to its first n actions. */
+  const rewindStreet = useCallback(
+    (i: number, n: number) => {
+      stopSolve();
+      setStreets((ss) =>
+        ss
+          .slice(0, i + 1)
+          .map((s, k) =>
+            k === i ? { ...s, tokens: s.tokens.slice(0, n) } : s,
+          ),
+      );
+    },
+    [stopSolve],
+  );
   const back = useCallback(() => {
-    if (post.length) setPost((p) => p.slice(0, -1));
-    else if (flop) setFlop(null);
-    else setPre((p) => p.slice(0, -1));
-  }, [post.length, flop]);
+    if (solving) return stopSolve();
+    if (cur?.tokens.length)
+      return rewindStreet(streets.length - 1, cur.tokens.length - 1);
+    if (streets.length > 1) return setStreets((ss) => ss.slice(0, -1));
+    if (flop) return setFlop(null);
+    setPre((p) => p.slice(0, -1));
+  }, [solving, stopSolve, cur, streets.length, rewindStreet, flop]);
   const reset = useCallback(() => rewindPre(0), [rewindPre]);
   const startAt = useCallback(
     (pos: string) => {
       if (!tree) return;
+      stopSolve();
       const order = tree.data.positions;
       setPre(order.slice(0, order.indexOf(pos)).map((p) => `${p}:f`));
       setFlop(null);
-      setPost([]);
+      setStreets([]);
     },
-    [tree],
+    [tree, stopSolve],
+  );
+
+  /** Deal `card` after the current street closed and re-solve in the browser. */
+  const deal = useCallback(
+    (card: string) => {
+      if (!cur) return;
+      stopSolve();
+      const street = STREET_NAME[boardLen + 1];
+      const spec = nextStreetSpec(cur.sol, cur.tokens, card, {
+        target_pct_pot: RESOLVE_TARGET,
+      });
+      setSolving({ street, card, iteration: 0, pctPot: null });
+      const job = solveInBrowser(spec, (p) =>
+        setSolving((s) =>
+          s ? { ...s, iteration: p.iteration, pctPot: p.pct_pot } : s,
+        ),
+      );
+      cancelSolve.current = job.cancel;
+      job.result
+        .then((out) => {
+          cancelSolve.current = null;
+          setSolving(null);
+          setStreets((ss) => [
+            ...ss,
+            { sol: toSolution(cur.sol, spec, out), tokens: [] },
+          ]);
+        })
+        .catch((e) => setSolving((s) => (s ? { ...s, error: String(e) } : s)));
+    },
+    [cur, boardLen, stopSolve],
   );
 
   if (failed)
@@ -199,31 +294,34 @@ export default function StudyApp() {
     };
   });
   const posNames = spot ? [spot.oop, spot.ip] : ["", ""];
-  if (phase === "post" && sol) {
+  streets.forEach((st, si) => {
+    const cards = boardCards(st.sol.sol.flop);
+    const prevLen = si === 0 ? 0 : streets[si - 1].sol.sol.flop.length / 2;
     items.push({
       kind: "board",
-      street: "Flop",
-      cards: boardCards(sol.sol.flop),
+      street: STREET_NAME[cards.length],
+      cards: cards.slice(prevLen),
       onRewind: () => {
-        setFlop(null);
-        setPost([]);
+        stopSolve();
+        if (si === 0) setFlop(null);
+        else setStreets((ss) => ss.slice(0, si));
       },
     });
-    post.forEach((t, i) => {
-      const prefix = post.slice(0, i);
-      const n = sol.nodes.get(prefix.join(" "));
+    st.tokens.forEach((t, i) => {
+      const prefix = st.tokens.slice(0, i);
+      const n = st.sol.nodes.get(prefix.join(" "));
       const a = n
-        ? actionInfo(sol, prefix, n).find((x) => x.token === t)
+        ? actionInfo(st.sol, prefix, n).find((x) => x.token === t)
         : undefined;
       items.push({
         kind: "action",
         who: n ? posNames[n.player] : "?",
         text: a ? a.label.replace(/\s*\(.*\)$/, "") : t,
         color: a?.color,
-        onRewind: () => setPost(post.slice(0, i)),
+        onRewind: () => rewindStreet(si, i),
       });
     });
-  }
+  });
 
   let current: React.ReactNode = null;
   if (phase === "pre" && pNode && pGrid) {
@@ -257,15 +355,12 @@ export default function StudyApp() {
                 : "No solved flops for this pot yet."}
           </p>
         ) : (
-          <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[420px]">
+          <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[460px]">
             {spotFlops.map((f) => (
               <button
                 key={f.flop}
                 type="button"
-                onClick={() => {
-                  setFlop(f.flop);
-                  setPost([]);
-                }}
+                onClick={() => setFlop(f.flop)}
                 aria-pressed={f.flop === flop}
                 aria-label={`Flop ${f.flop}, exploitability ${f.pct_pot.toFixed(2)}% of pot`}
                 className={`flex gap-0.5 rounded-chip p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
@@ -279,29 +374,67 @@ export default function StudyApp() {
             ))}
           </div>
         )}
-        {flop && !sol && !solError && (
+        {flop && !flopError && (
           <p className="mt-1 text-[11px] text-ink-3">Loading flop…</p>
         )}
-        {solError && (
+        {flopError && (
           <p className="mt-1 text-[11px] text-warn">
             Couldn&apos;t load this flop.
           </p>
         )}
       </div>
     );
-  } else if (phase === "post" && sNode && sGrid && sol) {
-    const c = streetContrib(sol, post);
+  } else if (solving) {
+    current = (
+      <div className="px-3 py-2">
+        {solving.error ? (
+          <p className="text-[12px] text-warn max-w-[280px]">
+            Couldn&apos;t solve the {solving.street.toLowerCase()}:{" "}
+            {solving.error}
+          </p>
+        ) : (
+          <SolveProgressBar
+            street={`${solving.street} ${solving.card}`}
+            iteration={solving.iteration}
+            pctPot={solving.pctPot}
+            target={RESOLVE_TARGET}
+          />
+        )}
+      </div>
+    );
+  } else if (canDeal && cur) {
+    current = (
+      <div className="px-3 py-2">
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
+          Deal the {STREET_NAME[boardLen + 1].toLowerCase()}
+        </span>
+        <div className="mt-1.5 w-[440px]">
+          <CardPicker
+            dead={new Set(boardCards(cur.sol.sol.flop))}
+            onPick={deal}
+          />
+        </div>
+      </div>
+    );
+  } else if (phase === "post" && sNode && sGrid && cur) {
+    const c = streetContrib(cur.sol, cur.tokens);
     current = (
       <ToAct
         who={posNames[sNode.player]}
-        sub={`${fmt(sol.sol.spot.stack - c[sNode.player])} bb`}
+        sub={`${fmt(cur.sol.sol.spot.stack - c[sNode.player])} bb`}
         options={sInfo.map((a, i) => ({
           token: a.token,
           label: a.label,
           freq: sGrid.aggregate[i],
           color: a.color,
         }))}
-        onPick={(t) => setPost((p) => [...p, t])}
+        onPick={(t) =>
+          setStreets((ss) =>
+            ss.map((s, k) =>
+              k === ss.length - 1 ? { ...s, tokens: [...s.tokens, t] } : s,
+            ),
+          )
+        }
       />
     );
   }
@@ -339,15 +472,37 @@ export default function StudyApp() {
     aggregate = sGrid.aggregate;
     totalCombos = sGrid.totalCombos;
     gridTitle = `${posNames[sNode.player]} range · ${sGrid.totalCombos.toFixed(0)} combos`;
+  } else if ((canDeal || solving) && cur && sReach) {
+    // Dealing the next street: show each player's range at the closed line.
+    const p = rangeSide;
+    const presence = {
+      path: "",
+      player: p,
+      actions: ["in"],
+      strategy: [new Array(cur.sol.sol.hands[p].length).fill(1)],
+    };
+    const g = postflopGrid(cur.sol, presence, sReach);
+    gridActions = [
+      {
+        token: "in",
+        name: "In range",
+        color:
+          "color-mix(in srgb, var(--color-accent) 45%, var(--color-surface-2))",
+      },
+    ];
+    cells = g.cells;
+    aggregate = [1];
+    totalCombos = g.totalCombos;
+    gridTitle = `${posNames[p]} range to the ${STREET_NAME[boardLen + 1].toLowerCase()} · ${g.totalCombos.toFixed(0)} combos`;
   } else if (phase === "pick" && spot && pReach) {
     // Show each player's range going to the flop.
     const who = posNames[rangeSide];
     const r = pReach[who];
     gridActions = [
-      // Muted mint: a whole range reads as presence, not as an action.
       {
         token: "in",
         name: "In range",
+        // Muted mint: a whole range reads as presence, not as an action.
         color:
           "color-mix(in srgb, var(--color-accent) 45%, var(--color-surface-2))",
       },
@@ -369,16 +524,17 @@ export default function StudyApp() {
 
   /* ---- stats + notices ---- */
   const potPre = Object.values(contrib).reduce((s, v) => s + v, 0);
-  const sc = phase === "post" && sol ? streetContrib(sol, post) : [0, 0];
+  const sc =
+    phase === "post" && cur ? streetContrib(cur.sol, cur.tokens) : [0, 0];
   const pot =
-    phase === "post" && sol
-      ? sol.sol.spot.pot + sc[0] + sc[1]
+    phase === "post" && cur
+      ? cur.sol.sol.spot.pot + sc[0] + sc[1]
       : spot
         ? spot.pot
         : potPre;
   const stack =
-    phase === "post" && sol
-      ? sol.sol.spot.stack - Math.max(...sc)
+    phase === "post" && cur
+      ? cur.sol.sol.spot.stack - Math.max(...sc)
       : spot
         ? spot.stack
         : null;
@@ -386,7 +542,12 @@ export default function StudyApp() {
   const freq =
     pre.length > 0 && pReach ? lineFrequency(tree, pre, pReach) : null;
   const street =
-    phase === "post" ? "Flop" : phase === "pick" ? "Flop (deal)" : "Preflop";
+    phase === "post" && cur
+      ? STREET_NAME[boardLen]
+      : phase === "pick"
+        ? "Flop (deal)"
+        : "Preflop";
+  const resolved = streets.length > 1;
 
   let notice: { text: string; warn?: boolean } | null = null;
   if (pDecision && !pDecision.trained)
@@ -404,11 +565,18 @@ export default function StudyApp() {
     notice = { text: "All-in and called preflop — showdown." };
   else if (pState.kind === "unknown")
     notice = { text: "This line isn't in the exported solution." };
-  else if (phase === "post" && sState?.kind === "fold")
+  else if (phase === "post" && !solving && sState?.kind === "fold")
     notice = { text: `${posNames[sState.winner]} wins the pot.` };
-  else if (phase === "post" && sState?.kind === "street-over")
+  else if (
+    phase === "post" &&
+    !solving &&
+    sState?.kind === "street-over" &&
+    (sState.allIn || boardLen === 5)
+  )
     notice = {
-      text: `${sState.allIn ? "All-in and called on the flop." : "Flop action closed."} Turn and river aren't solved yet.`,
+      text: sState.allIn
+        ? "All-in and called — the rest runs out."
+        : "River action closed — showdown.",
     };
 
   const openers = tree.data.positions.slice(0, -1);
@@ -438,11 +606,11 @@ export default function StudyApp() {
             title="How often this exact preflop line happens, as a share of all deals"
           />
         )}
-        {phase === "post" && sol && (
+        {phase === "post" && cur && (
           <Stat
-            label="Exploitability"
-            value={`${sol.sol.exploitability_pct_pot.toFixed(2)}% pot`}
-            title="Exact exploitability of this flop solution: what a perfect opponent could win against it, as a share of the pot. Lower is better."
+            label={resolved ? "Exploitability · re-solved" : "Exploitability"}
+            value={`${cur.sol.sol.exploitability_pct_pot.toFixed(2)}% pot`}
+            title="Exact exploitability of the current street's solution: what a perfect opponent could win against it, as a share of the pot. Lower is better. Turns and rivers are re-solved in your browser from the previous street's ranges."
           />
         )}
         <div className="ml-auto flex items-center gap-1">
@@ -464,7 +632,7 @@ export default function StudyApp() {
           ))}
           <span className="w-px h-5 bg-line mx-2" />
           <TermButton onClick={back} disabled={pre.length === 0}>
-            Back
+            {solving ? "Cancel" : "Back"}
           </TermButton>
           <TermButton onClick={reset} disabled={pre.length === 0}>
             Reset
@@ -488,9 +656,12 @@ export default function StudyApp() {
       {/* Main: grid | strategy + hand. Hover state lives inside StudyBody so
           moving over the grid doesn't re-render the whole app. */}
       <StudyBody
-        gridTitle={gridTitle || "Range"}
+        gridTitle={
+          gridTitle ||
+          (solving ? `Solving the ${solving.street.toLowerCase()}…` : "Range")
+        }
         gridRight={
-          phase === "pick" ? (
+          phase === "pick" || canDeal || solving ? (
             <span className="flex gap-1">
               {[0, 1].map((s) => (
                 <button
@@ -523,40 +694,12 @@ export default function StudyApp() {
           NashConv {tree.data.nashConvBB.toFixed(5)} bb · equity-realization
           model
         </span>
-        {phase === "post" && sol && (
-          <span>Flop tree: {describeBetTree(sol.sol.bet_tree)}</span>
+        {phase === "post" && cur && (
+          <span>Tree: {describeBetTree(cur.sol.sol.bet_tree)}</span>
         )}
+        {resolved && <span>Turn/river re-solved in browser (WASM)</span>}
         <span className="ml-auto">Fill height = share of hand in range</span>
       </footer>
-    </div>
-  );
-}
-
-function TermButton({
-  children,
-  onClick,
-  disabled,
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  disabled: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="font-mono text-[11px] uppercase tracking-[0.08em] px-2.5 py-1 rounded-chip border border-line-strong text-ink-2 hover:text-ink hover:bg-surface-2 disabled:opacity-35 disabled:pointer-events-none outline-none focus-visible:ring-2 focus-visible:ring-accent"
-    >
-      {children}
-    </button>
-  );
-}
-
-function Centered({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="h-[calc(100dvh-var(--header-h))] flex items-center justify-center text-[13px] text-ink-2">
-      {children}
     </div>
   );
 }
@@ -621,6 +764,35 @@ function StudyBody({
           <HandDetail cell={detail} actions={actions} />
         </Panel>
       </div>
+    </div>
+  );
+}
+
+function TermButton({
+  children,
+  onClick,
+  disabled,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  disabled: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="font-mono text-[11px] uppercase tracking-[0.08em] px-2.5 py-1 rounded-chip border border-line-strong text-ink-2 hover:text-ink hover:bg-surface-2 disabled:opacity-35 disabled:pointer-events-none outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      {children}
+    </button>
+  );
+}
+
+function Centered({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="h-[calc(100dvh-var(--header-h))] flex items-center justify-center text-[13px] text-ink-2">
+      {children}
     </div>
   );
 }
