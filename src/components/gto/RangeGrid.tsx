@@ -48,10 +48,12 @@ function MixBar({
   probs,
   actions,
   className,
+  colorOf,
 }: {
   probs: number[];
   actions: string[];
   className: string;
+  colorOf: (a: string) => string;
 }) {
   return (
     <span
@@ -64,7 +66,7 @@ function MixBar({
             key={actions[i]}
             style={{
               width: `${p * 100}%`,
-              background: ACTION_COLORS[actions[i]],
+              background: colorOf(actions[i]),
             }}
           />
         ) : null,
@@ -91,9 +93,13 @@ const ACTION_NAMES: Record<string, string> = {
 function ComboBreakdown({
   combos,
   actions,
+  colorOf,
+  nameOf,
 }: {
   combos: ComboStrategy[];
   actions: string[];
+  colorOf: (a: string) => string;
+  nameOf: (a: string) => string;
 }) {
   const distinct = new Set(
     combos.map((c) => c.probs.map((v) => v.toFixed(4)).join(",")),
@@ -120,6 +126,7 @@ function ComboBreakdown({
                 probs={c.probs}
                 actions={actions}
                 className="flex-1 h-2.5 rounded-full"
+                colorOf={colorOf}
               />
             </div>
             {/* Exact per-action probabilities, same order/colors as the bar
@@ -128,12 +135,12 @@ function ComboBreakdown({
               {actions.map((a, i) => (
                 <span
                   key={a}
-                  title={ACTION_NAMES[a]}
+                  title={nameOf(a)}
                   className="inline-flex items-center gap-1 text-[10px] tabular-nums text-slate-500 dark:text-slate-400"
                 >
                   <span
                     className="w-1.5 h-1.5 rounded-[1px] inline-block"
-                    style={{ background: ACTION_COLORS[a] }}
+                    style={{ background: colorOf(a) }}
                   />
                   <span className="font-medium text-slate-900 dark:text-white">
                     {(c.probs[i] * 100).toFixed(0)}%
@@ -150,9 +157,25 @@ function ComboBreakdown({
 
 interface RangeGridProps {
   grid: RangeGridData;
+  /** Per-action colors; defaults to the heads-up model's action palette. */
+  colors?: Record<string, string>;
+  /** Per-action display names; defaults to the heads-up model's names. */
+  names?: Record<string, string>;
+  /** Legend label for cells without a strategy (default: blocked by board). */
+  emptyLabel?: string;
+  /** Detail-panel text for such a cell. */
+  emptyNote?: string;
 }
 
-function CellFill({ cell, actions }: { cell: RangeCell; actions: string[] }) {
+function CellFill({
+  cell,
+  actions,
+  colorOf,
+}: {
+  cell: RangeCell;
+  actions: string[];
+  colorOf: (a: string) => string;
+}) {
   if (!cell.probs) {
     return (
       <div
@@ -169,7 +192,7 @@ function CellFill({ cell, actions }: { cell: RangeCell; actions: string[] }) {
             key={actions[i]}
             style={{
               width: `${p * 100}%`,
-              background: ACTION_COLORS[actions[i]],
+              background: colorOf(actions[i]),
             }}
           />
         ) : null,
@@ -178,7 +201,15 @@ function CellFill({ cell, actions }: { cell: RangeCell; actions: string[] }) {
   );
 }
 
-export default function RangeGrid({ grid }: RangeGridProps) {
+export default function RangeGrid({
+  grid,
+  colors,
+  names,
+  emptyLabel = "Blocked by board",
+  emptyNote = "No live combos — all blocked by the board.",
+}: RangeGridProps) {
+  const colorOf = (a: string) => colors?.[a] ?? ACTION_COLORS[a];
+  const nameOf = (a: string) => names?.[a] ?? ACTION_NAMES[a] ?? a;
   const [focus, setFocus] = useState<RangeCell | null>(null);
   // Cells arrive in row-major order (13 x 13, A -> 2 on both axes).
   const detail = focus ?? grid.cells.find((c) => c.label === "AA") ?? null;
@@ -202,7 +233,7 @@ export default function RangeGrid({ grid }: RangeGridProps) {
               style={{ containerType: "inline-size" }}
               aria-label={cell.label}
             >
-              <CellFill cell={cell} actions={grid.actions} />
+              <CellFill cell={cell} actions={grid.actions} colorOf={colorOf} />
               <span
                 className="absolute inset-0 flex items-center justify-center font-bold text-white pointer-events-none"
                 style={{
@@ -228,9 +259,9 @@ export default function RangeGrid({ grid }: RangeGridProps) {
             >
               <span
                 className="w-3 h-3 rounded-[2px] inline-block"
-                style={{ background: ACTION_COLORS[a] }}
+                style={{ background: colorOf(a) }}
               />
-              {ACTION_NAMES[a]}
+              {nameOf(a)}
             </span>
           ))}
           <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-xs text-slate-600 dark:text-slate-400">
@@ -238,7 +269,7 @@ export default function RangeGrid({ grid }: RangeGridProps) {
               className="w-3 h-3 rounded-[2px] inline-block"
               style={{ background: "var(--gto-blocked)" }}
             />
-            Blocked by board
+            {emptyLabel}
           </span>
         </div>
       </div>
@@ -262,7 +293,7 @@ export default function RangeGrid({ grid }: RangeGridProps) {
                     key={grid.actions[i]}
                     style={{
                       width: `${p * 100}%`,
-                      background: ACTION_COLORS[grid.actions[i]],
+                      background: colorOf(grid.actions[i]),
                     }}
                   />
                 ) : null,
@@ -275,9 +306,9 @@ export default function RangeGrid({ grid }: RangeGridProps) {
                     <td className="py-0.5 text-slate-600 dark:text-slate-400">
                       <span
                         className="w-2 h-2 rounded-[2px] inline-block mr-1.5"
-                        style={{ background: ACTION_COLORS[a] }}
+                        style={{ background: colorOf(a) }}
                       />
-                      {ACTION_NAMES[a]}
+                      {nameOf(a)}
                     </td>
                     <td className="py-0.5 text-right font-mono tabular-nums text-slate-900 dark:text-white">
                       {(grid.aggregate[i] * 100).toFixed(1)}%
@@ -304,9 +335,9 @@ export default function RangeGrid({ grid }: RangeGridProps) {
                         <td className="py-0.5 text-slate-600 dark:text-slate-400">
                           <span
                             className="w-2 h-2 rounded-[2px] inline-block mr-1.5"
-                            style={{ background: ACTION_COLORS[a] }}
+                            style={{ background: colorOf(a) }}
                           />
-                          {ACTION_NAMES[a]}
+                          {nameOf(a)}
                         </td>
                         <td className="py-0.5 text-right font-mono tabular-nums text-slate-900 dark:text-white">
                           {((detail.probs?.[i] ?? 0) * 100).toFixed(1)}%
@@ -316,14 +347,14 @@ export default function RangeGrid({ grid }: RangeGridProps) {
                   </tbody>
                 </table>
               ) : (
-                <div className="text-xs text-slate-500">
-                  No live combos — all blocked by the board.
-                </div>
+                <div className="text-xs text-slate-500">{emptyNote}</div>
               )}
 
               <ComboBreakdown
                 combos={detail.comboList}
                 actions={grid.actions}
+                colorOf={colorOf}
+                nameOf={nameOf}
               />
             </div>
           )}
