@@ -414,11 +414,14 @@ impl Solver {
                 let vals: Vec<Vec<f32>> = children.iter_mut().map(f).collect();
                 self.combine_chance(p, *board_len, children, iso, vals)
             }
-            Node::Decision { player, actions, children, regret, strat, street, .. } => {
+            Node::Decision { player, actions, children, regret, strat, street, lock, .. } => {
                 let a = *player;
                 let na = actions.len();
                 let h = self.hands[a].len();
-                let sigma = regret_match(&regret.read(), na, h);
+                let mut sigma = regret_match(&regret.read(), na, h);
+                if let Some(l) = lock {
+                    l.apply(&mut sigma, h);
+                }
                 // Each child sees the acting player's reach times that action's row.
                 let f = |(k, child): (usize, &mut Node)| {
                     let rk: Vec<f32> = reach[a].iter().zip(&sigma[k * h..(k + 1) * h]).map(|(&r, &s)| r * s).collect();
@@ -493,11 +496,14 @@ impl Solver {
                 let vals: Vec<Vec<f32>> = children.iter().map(f).collect();
                 self.combine_chance(p, *board_len, children, iso, vals)
             }
-            Node::Decision { player, actions, children, strat, street, .. } => {
+            Node::Decision { player, actions, children, strat, street, lock, .. } => {
                 let a = *player;
                 let na = actions.len();
                 let h = self.hands[a].len();
-                let sigma = Self::average_strategy(&strat.read(), na, h);
+                let mut sigma = Self::average_strategy(&strat.read(), na, h);
+                if let Some(l) = lock {
+                    l.apply(&mut sigma, h);
+                }
                 let hp = self.hands[p].len();
                 let f = |(k, child): (usize, &Node)| {
                     if a == p {
