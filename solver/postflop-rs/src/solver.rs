@@ -65,7 +65,9 @@ struct Entry {
     c2: u8,
 }
 
-/// Per 5-card board: each player's unblocked hands sorted by strength.
+/// Per 5-card board: each player's unblocked hands sorted by strength,
+/// with a sentinel at each end (s = 0 first, s = u32::MAX last; real
+/// strengths are stored +1) so the sweeps need no bounds tests.
 struct Showdown {
     sorted: [Vec<Entry>; 2],
 }
@@ -111,6 +113,7 @@ pub struct Solver {
     compress: bool,
 }
 
+#[inline(never)]
 fn regret_match(r: &[f32], n_actions: usize, h: usize) -> Vec<f32> {
     // Action-major passes over contiguous rows (vectorizes; the old
     // hand-major loop strided by `h`).
@@ -232,10 +235,12 @@ impl Solver {
                 .filter(|&i| h.mask[i] & key == 0)
                 .map(|i| {
                     let cards = [h.c1[i], h.c2[i], board[0], board[1], board[2], board[3], board[4]];
-                    Entry { s: strength(&cards), i: i as u16, c1: h.c1[i], c2: h.c2[i] }
+                    Entry { s: strength(&cards) + 1, i: i as u16, c1: h.c1[i], c2: h.c2[i] }
                 })
                 .collect();
             v.sort_unstable_by_key(|e| (e.s, e.i));
+            v.insert(0, Entry { s: 0, i: 0, c1: 0, c2: 0 });
+            v.push(Entry { s: u32::MAX, i: 0, c1: 0, c2: 0 });
             v
         });
         Showdown { sorted }
@@ -267,9 +272,10 @@ impl Solver {
 
     /// `payoff` times the opponent reach compatible with each of p's hands
     /// (compat_sum fused with the scaling: one pass, one allocation).
+    #[inline(never)]
     fn fold_values(&self, p: usize, r_opp: &[f32], payoff: f64) -> Vec<f32> {
         let (mine, opp) = (&self.hands[p], &self.hands[1 - p]);
-        let mut per_card = [0f64; 52];
+        let mut per_card = [0f64; 64]; // & 63 below: no bounds checks
         let mut total = 0f64;
         for ((&r, &a), &b) in r_opp.iter().zip(&opp.c1).zip(&opp.c2) {
             if r == 0.0 {
@@ -277,24 +283,28 @@ impl Solver {
             }
             let r = r as f64;
             total += r;
-            per_card[a as usize] += r;
-            per_card[b as usize] += r;
+            per_card[(a & 63) as usize] += r;
+            per_card[(b & 63) as usize] += r;
         }
         if total == 0.0 {
             return vec![0f32; mine.len()];
         }
         let same = &self.same[p];
-        (0..mine.len())
-            .map(|i| {
-                let mut v = total - per_card[mine.c1[i] as usize] - per_card[mine.c2[i] as usize];
-                if same[i] >= 0 {
-                    v += r_opp[same[i] as usize] as f64;
+        mine.c1
+            .iter()
+            .zip(&mine.c2)
+            .zip(same)
+            .map(|((&a, &b), &sm)| {
+                let mut v = total - per_card[(a & 63) as usize] - per_card[(b & 63) as usize];
+                if sm >= 0 {
+                    v += r_opp[sm as usize] as f64;
                 }
                 (payoff * v) as f32
             })
             .collect()
     }
 
+    #[inline(never)]
     fn terminal(&self, showdown: bool, folder: usize, inv: &[f64; 2], sd: u32, p: usize, r_opp: &[f32]) -> Vec<f32> {
         let o = 1 - p;
         if !showdown {
@@ -308,44 +318,46 @@ impl Solver {
         }
         let sd = &self.showdowns[sd as usize];
         let (sm, so) = (&sd.sorted[p], &sd.sorted[o]);
+        let mine = &sm[1..sm.len() - 1];
         let win_amt = self.pot / 2.0 + inv[0];
         let mut out = vec![0f32; self.hands[p].len()];
-        let mut win = vec![0f64; sm.len()];
 
-        // Ascending sweep: opponent hands strictly weaker.
-        let mut card = [0f64; 52];
+        // Card index & 63 lets the compiler drop bounds checks (cards < 52).
+        // Ascending sweep: opponent hands strictly weaker -> win.
+        let mut card = [0f64; 64];
         let mut total = 0f64;
-        let mut j = 0;
-        for (k, e) in sm.iter().enumerate() {
-            while j < so.len() && so[j].s < e.s {
+        let mut j = 1;
+        for e in mine {
+            while so[j].s < e.s {
                 let q = so[j];
+                let r = r_opp[q.i as usize] as f64;
+                if r != 0.0 {
+                    total += r;
+                    card[(q.c1 & 63) as usize] += r;
+                    card[(q.c2 & 63) as usize] += r;
+                }
                 j += 1;
-                let r = r_opp[q.i as usize] as f64;
-                if r != 0.0 {
-                    total += r;
-                    card[q.c1 as usize] += r;
-                    card[q.c2 as usize] += r;
-                }
             }
-            win[k] = total - card[e.c1 as usize] - card[e.c2 as usize];
+            let w = total - card[(e.c1 & 63) as usize] - card[(e.c2 & 63) as usize];
+            out[e.i as usize] = (win_amt * w) as f32;
         }
-        // Descending sweep: opponent hands strictly stronger.
-        card = [0f64; 52];
+        // Descending sweep: opponent hands strictly stronger -> lose.
+        card = [0f64; 64];
         total = 0.0;
-        let mut j = so.len();
-        for (k, e) in sm.iter().enumerate().rev() {
-            while j > 0 && so[j - 1].s > e.s {
-                j -= 1;
+        let mut j = so.len() - 2;
+        for e in mine.iter().rev() {
+            while so[j].s > e.s {
                 let q = so[j];
                 let r = r_opp[q.i as usize] as f64;
                 if r != 0.0 {
                     total += r;
-                    card[q.c1 as usize] += r;
-                    card[q.c2 as usize] += r;
+                    card[(q.c1 & 63) as usize] += r;
+                    card[(q.c2 & 63) as usize] += r;
                 }
+                j -= 1;
             }
-            let lose = total - card[e.c1 as usize] - card[e.c2 as usize];
-            out[e.i as usize] = (win_amt * (win[k] - lose)) as f32;
+            let l = total - card[(e.c1 & 63) as usize] - card[(e.c2 & 63) as usize];
+            out[e.i as usize] -= (win_amt * l) as f32;
         }
         out
     }
