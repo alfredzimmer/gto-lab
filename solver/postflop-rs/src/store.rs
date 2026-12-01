@@ -58,48 +58,47 @@ impl Store {
         r
     }
 
-    /// Append the raw contents (little-endian) for a checkpoint.
-    pub fn write_to(&self, out: &mut Vec<u8>) {
+    /// Write the raw contents (little-endian) for a checkpoint.
+    pub fn write_to(&self, w: &mut impl std::io::Write) -> std::io::Result<()> {
         match self {
-            Store::Full(v) => v.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
+            Store::Full(v) => v.iter().try_for_each(|x| w.write_all(&x.to_le_bytes())),
             Store::I16 { q, scale } => {
-                out.extend_from_slice(&scale.to_le_bytes());
-                q.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
+                w.write_all(&scale.to_le_bytes())?;
+                q.iter().try_for_each(|x| w.write_all(&x.to_le_bytes()))
             }
             Store::U16 { q, scale } => {
-                out.extend_from_slice(&scale.to_le_bytes());
-                q.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
+                w.write_all(&scale.to_le_bytes())?;
+                q.iter().try_for_each(|x| w.write_all(&x.to_le_bytes()))
             }
         }
     }
 
     /// Read back what `write_to` wrote, into a store of the same kind and
-    /// length. Advances `pos`.
-    pub fn read_from(&mut self, b: &[u8], pos: &mut usize) -> Result<(), String> {
-        fn take<'a>(b: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], String> {
-            let s = b.get(*pos..*pos + n).ok_or("checkpoint is truncated")?;
-            *pos += n;
-            Ok(s)
-        }
+    /// length.
+    pub fn read_from(&mut self, r: &mut impl std::io::Read) -> std::io::Result<()> {
+        let mut b4 = [0u8; 4];
+        let mut b2 = [0u8; 2];
         match self {
             Store::Full(v) => {
-                let raw = take(b, pos, 4 * v.len())?;
-                for (x, c) in v.iter_mut().zip(raw.chunks_exact(4)) {
-                    *x = f32::from_le_bytes(c.try_into().unwrap());
+                for x in v.iter_mut() {
+                    r.read_exact(&mut b4)?;
+                    *x = f32::from_le_bytes(b4);
                 }
             }
             Store::I16 { q, scale } => {
-                *scale = f32::from_le_bytes(take(b, pos, 4)?.try_into().unwrap());
-                let raw = take(b, pos, 2 * q.len())?;
-                for (x, c) in q.iter_mut().zip(raw.chunks_exact(2)) {
-                    *x = i16::from_le_bytes(c.try_into().unwrap());
+                r.read_exact(&mut b4)?;
+                *scale = f32::from_le_bytes(b4);
+                for x in q.iter_mut() {
+                    r.read_exact(&mut b2)?;
+                    *x = i16::from_le_bytes(b2);
                 }
             }
             Store::U16 { q, scale } => {
-                *scale = f32::from_le_bytes(take(b, pos, 4)?.try_into().unwrap());
-                let raw = take(b, pos, 2 * q.len())?;
-                for (x, c) in q.iter_mut().zip(raw.chunks_exact(2)) {
-                    *x = u16::from_le_bytes(c.try_into().unwrap());
+                r.read_exact(&mut b4)?;
+                *scale = f32::from_le_bytes(b4);
+                for x in q.iter_mut() {
+                    r.read_exact(&mut b2)?;
+                    *x = u16::from_le_bytes(b2);
                 }
             }
         }

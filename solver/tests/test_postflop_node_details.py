@@ -49,6 +49,20 @@ def test_values_at_a_locked_fold_node():
     assert np.allclose([x for x in node["ev"][1] if x is not None], -5.0, atol=1e-4)
 
 
+def test_hands_that_never_get_there_have_no_ev():
+    free = _solve(iters=20)
+    root = _node(free, "")
+    bet = next(a for a in root["actions"] if a.startswith("b"))
+    # Lock half of OOP's hands to check: they never reach the bet node.
+    strat = np.zeros((len(root["actions"]), 1326))
+    checkers = free["hands"][0][::2]
+    strat[root["actions"].index("x"), checkers] = 1.0
+    out = _details(locks=[{"path": "", "strategy": strat.tolist()}], iters=50)
+    ev = _node(out, bet)["ev"][0]
+    assert all(ev[i] is None for i in range(0, len(ev), 2))
+    assert any(x is not None for x in ev[1::2])
+
+
 def test_details_off_by_default():
     out = _solve(iters=5)
     assert "ev" not in out["nodes"][0] and "equity" not in out["nodes"][0]

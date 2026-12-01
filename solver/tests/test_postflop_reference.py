@@ -63,6 +63,15 @@ def test_raked_game_values_match_reference_solver(name):
     assert sum(rs["ev"]) < -4  # the rake leaves the game
 
 
+def test_rake_without_a_cap_is_uncapped():
+    board, streets, _ = REFERENCE_RAKED["river_rainbow"]
+    args = (board, (parse_range(OOP), parse_range(IP)), 100, 1800, 200, {"streets": streets, "max_raises": 0})
+    capped = native.solve(*args, report_every=200, rake_rate=0.05, rake_cap=6.0)
+    uncapped = native.solve(*args, report_every=200, rake_rate=0.05)
+    # Uncapped takes more rake from the bigger pots.
+    assert sum(uncapped["ev"]) < sum(capped["ev"]) < 0
+
+
 @pytest.mark.parametrize("name", list(REFERENCE))
 @pytest.mark.parametrize("compress", [False, True])
 def test_game_value_matches_reference_solver(name, compress):

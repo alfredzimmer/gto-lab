@@ -539,7 +539,12 @@ impl Solver {
                     self.value(child, p, r, br)
                 };
                 let vals: Vec<Vec<f32>> = par_children(children.iter().enumerate(), *street < 5, f);
-                let mut out = vec![if a == p && br { f32::NEG_INFINITY } else { 0.0 }; hp];
+                // A best response can't deviate where the hand is locked: those
+                // hands play the locked strategy, the rest take the max.
+                let locked = |i: usize| lock.as_ref().is_some_and(|l| l.locked[i]);
+                let mut out: Vec<f32> = (0..hp)
+                    .map(|i| if a == p && br && !locked(i) { f32::NEG_INFINITY } else { 0.0 })
+                    .collect();
                 for (k, v) in vals.into_iter().enumerate() {
                     if a != p {
                         for (x, y) in out.iter_mut().zip(v) {
@@ -547,7 +552,7 @@ impl Solver {
                         }
                     } else {
                         for i in 0..hp {
-                            if br {
+                            if br && !locked(i) {
                                 out[i] = out[i].max(v[i]);
                             } else {
                                 out[i] += sigma[k * h + i] * v[i];
@@ -564,12 +569,16 @@ impl Solver {
     /// players' reach on arriving there: counterfactual value divided by the
     /// opponent reach compatible with the hand. Same zero-sum convention as
     /// `ev()` (relative to owning half the starting pot). NaN when no
-    /// opponent hand can be there.
+    /// opponent hand can be there, or the hand itself never gets there.
     pub fn hand_evs(&self, node: &Node, reach: [&[f32]; 2]) -> [Vec<f32>; 2] {
         [0, 1].map(|p| {
             let v = self.value(node, p, reach, false);
             let w = self.compat_sum(p, reach[1 - p]);
-            v.iter().zip(&w).map(|(&x, &c)| if c > 0.0 { (x as f64 / c) as f32 } else { f32::NAN }).collect()
+            v.iter()
+                .zip(&w)
+                .zip(reach[p])
+                .map(|((&x, &c), &own)| if c > 0.0 && own > 0.0 { (x as f64 / c) as f32 } else { f32::NAN })
+                .collect()
         })
     }
 

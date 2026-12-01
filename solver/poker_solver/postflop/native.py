@@ -49,7 +49,7 @@ def solve(
     locks: list[dict] | None = None,
     node_details: bool = False,
     rake_rate: float = 0.0,
-    rake_cap: float = 0.0,
+    rake_cap: float | None = None,
     save_state: str | Path | None = None,
     resume_state: str | Path | None = None,
 ) -> dict:
@@ -63,7 +63,8 @@ def solve(
     fixes a player's strategy at a starting-street node (combos whose
     weights are all zero stay free).
     `node_details` adds per-hand EV and equity for both players at every
-    starting-street node. `rake_rate`/`rake_cap`: rake on the called pot.
+    starting-street node. `rake_rate`/`rake_cap`: rake on the called pot
+    (cap None = uncapped).
     `save_state` writes a checkpoint (regrets and strategy sums) when the
     run ends; `resume_state` continues from one of the same game, counting
     iterations on from where it stopped."""
