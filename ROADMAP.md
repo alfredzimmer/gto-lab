@@ -53,22 +53,16 @@ drop in EV loss or exploitability.
 - `postflop-rs/`: Rust port with the same algorithm. Parity-tested against the
   reference, deterministic, multithreaded over chance nodes.
 - DCFR schedule: the one `b-inary/postflop-solver` uses (α 1.5, β 0.5, γ 3,
-  strategy average restarted at powers of 4). It converges 10–15% faster than
-  the paper's defaults on our turn benchmark. Ideas come from that project;
-  no code does (it is AGPL, this repo is MIT).
+  strategy average restarted at powers of 4). At equal iteration counts it
+  gives 8–20% lower exploitability on our turn benchmark and ~14% on the
+  flop. Ideas come from that project; no code does (it is AGPL, this repo is
+  MIT).
 - Validation: brute-force terminal values, a closed-form polarized river
   equilibrium, Rust/Python parity, convergence tests.
 
-Measured:
-
-| Spot | Result |
-|---|---|
-| River, narrow ranges | 0.01% pot in 0.4 s (numpy) |
-| Turn, 583 vs 460 combos | 0.44% pot after 200 iterations (numpy) |
-| Flop, BB 583 vs BTN 460 combos, 1.2M decision nodes (native) | 1.97% pot after 150 iterations, 5.5–7 s/iteration, 11.5–14.7 GB |
-
-The roadmap target was "a flop in minutes to under 0.5% pot". **Not met yet**,
-see Phase 4 prerequisites.
+Flop speed: about 2% pot after 150 iterations at 5.5–7 s each. The target
+("a flop in minutes to under 0.5% pot") is **not met yet**; see the Phase 4
+prerequisites. Full measurements: `solver/VERIFICATION.md`.
 
 ### Phase 3: 6-max preflop
 
@@ -77,12 +71,8 @@ see Phase 4 prerequisites.
 - **Equity:** all-in equity from `equity169`, with exact card removal between
   the two players in each pot.
 - **Called pots:** valued by equity realization.
-- **Result:** after 2000 iterations (~2 min), NashConv is 0.00002 bb.
-
-  | | UTG | HJ | CO | BTN | SB |
-  |---|---|---|---|---|---|
-  | Opens | 16% | 20% | 26% | 37% | 45% |
-
+- **Result:** converges in ~2 min with realistic, position-ordered opening
+  ranges (numbers in `solver/VERIFICATION.md`).
 - **Exported spots:** 66 heads-up postflop spots with both ranges, in
   `preflop_6max.json`.
 
