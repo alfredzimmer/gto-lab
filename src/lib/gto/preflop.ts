@@ -8,6 +8,8 @@
  * the product of their own action probabilities along the line.
  */
 
+import { fmt } from "./format";
+
 import {
   COMBOS_PER_KIND,
   type RangeCell,
@@ -301,7 +303,4 @@ export function actionColors(node: PreflopNode): Record<string, string> {
   return out;
 }
 
-/** Same as the solver's labels: up to 2 decimals, trailing zeros dropped. */
-export function fmt(x: number): string {
-  return x.toFixed(2).replace(/\.?0+$/, "");
-}
+export { fmt };

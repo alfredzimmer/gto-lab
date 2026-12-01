@@ -1,0 +1,487 @@
+"use client";
+
+/**
+ * Terminal-style study components (docs/design/08-redesign-terminal.md):
+ * flush panels with 1px seams, uppercase mono micro-labels, dense tabular
+ * numbers, one mint accent. Action colours are fills; action names are ink
+ * text next to a swatch, so colour is never the only signal.
+ */
+
+import { useState } from "react";
+
+/* ---------- primitives ---------- */
+
+export function Label({
+  children,
+  className = "",
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <span
+      className={`font-mono text-[10px] uppercase tracking-[0.12em] text-ink-3 ${className}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function Panel({
+  title,
+  right,
+  children,
+  className = "",
+}: {
+  title: React.ReactNode;
+  right?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={`bg-surface-1 flex flex-col min-h-0 ${className}`}>
+      <header className="h-8 shrink-0 px-3 flex items-center justify-between border-b border-line">
+        <Label>{title}</Label>
+        {right && (
+          <span className="text-[11px] text-ink-2 font-mono">{right}</span>
+        )}
+      </header>
+      <div className="flex-1 min-h-0">{children}</div>
+    </section>
+  );
+}
+
+/** Label-above-value stat, as in exchange market headers. */
+export function Stat({
+  label,
+  value,
+  title,
+}: {
+  label: string;
+  value: React.ReactNode;
+  title?: string;
+}) {
+  return (
+    <div className="flex flex-col leading-tight" title={title}>
+      <Label className="!tracking-[0.08em]">{label}</Label>
+      <span className="font-mono text-[13px] text-ink tabular-nums">
+        {value}
+      </span>
+    </div>
+  );
+}
+
+export function Swatch({ color }: { color: string }) {
+  return (
+    <span
+      aria-hidden
+      className="w-2 h-2 shrink-0 rounded-[2px]"
+      style={{ background: color }}
+    />
+  );
+}
+
+const SUIT: Record<string, { glyph: string; cls: string; name: string }> = {
+  s: { glyph: "♠", cls: "text-ink", name: "spades" },
+  h: { glyph: "♥", cls: "text-[#ff7a8a]", name: "hearts" },
+  d: { glyph: "♦", cls: "text-[#6cb6ff]", name: "diamonds" },
+  c: { glyph: "♣", cls: "text-accent", name: "clubs" },
+};
+
+export function CardChip({
+  card,
+  size = "md",
+}: {
+  card: string;
+  size?: "sm" | "md";
+}) {
+  const s = SUIT[card[1]];
+  return (
+    <span
+      role="img"
+      aria-label={`${card[0]} of ${s?.name ?? card[1]}`}
+      className={`inline-flex items-center justify-center gap-px rounded-chip bg-surface-2 border border-line-strong font-mono font-semibold ${
+        size === "sm" ? "h-6 px-1 text-[12px]" : "h-8 px-1.5 text-sm"
+      } ${s?.cls ?? ""}`}
+    >
+      <span aria-hidden>{card[0]}</span>
+      <span aria-hidden className="text-[0.85em]">
+        {s?.glyph}
+      </span>
+    </span>
+  );
+}
+
+/* ---------- action line ---------- */
+
+export interface LineOption {
+  token: string;
+  label: string;
+  freq: number;
+  color: string;
+}
+
+export type LineItem =
+  | {
+      kind: "action";
+      who: string;
+      text: string;
+      color?: string;
+      onRewind: () => void;
+    }
+  | { kind: "board"; street: string; cards: string[]; onRewind?: () => void };
+
+/**
+ * The whole hand as one row: preflop actions, the flop, flop actions, then
+ * the player to act (or a picker) in the highlighted slot at the end.
+ */
+export function ActionLine({
+  items,
+  current,
+}: {
+  items: LineItem[];
+  current?: React.ReactNode;
+}) {
+  return (
+    <ol
+      aria-label="Action line"
+      className="flex items-stretch gap-px bg-line overflow-x-auto"
+    >
+      {items.map((it, i) =>
+        it.kind === "board" ? (
+          <li key={`b${i}`} className="shrink-0 bg-surface-1">
+            <button
+              type="button"
+              onClick={it.onRewind}
+              disabled={!it.onRewind}
+              aria-label={`${it.street} ${it.cards.join(" ")}. Choose another ${it.street.toLowerCase()}`}
+              className="h-full px-3 py-2 flex flex-col justify-center gap-1 hover:bg-surface-2 disabled:hover:bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            >
+              <Label>{it.street}</Label>
+              <span className="flex gap-1">
+                {it.cards.map((c) => (
+                  <CardChip key={c} card={c} size="sm" />
+                ))}
+              </span>
+            </button>
+          </li>
+        ) : (
+          <li key={`a${i}`} className="shrink-0 bg-surface-1">
+            <button
+              type="button"
+              onClick={it.onRewind}
+              aria-label={`${it.who} ${it.text}. Go back to this decision`}
+              className="h-full w-[100px] px-3 py-2 text-left hover:bg-surface-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            >
+              <Label>{it.who}</Label>
+              <span className="mt-1 flex items-center gap-1.5 text-[12px] font-medium text-ink truncate">
+                {it.color && <Swatch color={it.color} />}
+                <span className="truncate">{it.text}</span>
+              </span>
+            </button>
+          </li>
+        ),
+      )}
+      {current && (
+        <li className="shrink-0 bg-surface-2 border-t-2 border-accent">
+          {current}
+        </li>
+      )}
+      <li aria-hidden className="flex-1 bg-surface-1" />
+    </ol>
+  );
+}
+
+/** Options of the player to act, inside the highlighted slot. */
+export function ToAct({
+  who,
+  sub,
+  options,
+  onPick,
+}: {
+  who: string;
+  sub?: string;
+  options: LineOption[];
+  onPick: (token: string) => void;
+}) {
+  return (
+    <div className="px-3 py-2 min-w-[190px]">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
+          {who} to act
+        </span>
+        {sub && <span className="font-mono text-[11px] text-ink-3">{sub}</span>}
+      </div>
+      <div className="mt-1 flex flex-col">
+        {options.map((o) => (
+          <button
+            key={o.token}
+            type="button"
+            onClick={() => onPick(o.token)}
+            className="group flex items-center justify-between gap-4 rounded-chip px-1.5 py-[3px] -mx-1.5 hover:bg-surface-1 outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
+              <Swatch color={o.color} />
+              {o.label}
+            </span>
+            <span className="font-mono text-[11px] tabular-nums text-ink-2 group-hover:text-ink">
+              {(o.freq * 100).toFixed(1)}%
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- grid + panels ---------- */
+
+export interface GridAction {
+  token: string;
+  name: string;
+  color: string;
+}
+
+export interface GridCombo {
+  cards: string;
+  probs: number[];
+  weight: number;
+}
+
+export interface GridCell {
+  label: string;
+  /** share of the class's combos in the range, 0..1 (fill height) */
+  weight: number;
+  probs: number[] | null;
+  combos: GridCombo[];
+}
+
+export function RangeGrid({
+  cells,
+  actions,
+  focus,
+  pinned,
+  onHover,
+  onPin,
+}: {
+  cells: GridCell[];
+  actions: GridAction[];
+  focus: string | null;
+  pinned: string | null;
+  onHover: (label: string | null) => void;
+  onPin: (label: string) => void;
+}) {
+  return (
+    <div
+      className="grid gap-px bg-surface-0 p-px aspect-square h-full max-w-full mx-auto select-none"
+      style={{ gridTemplateColumns: "repeat(13, minmax(0, 1fr))" }}
+      onMouseLeave={() => onHover(null)}
+    >
+      {cells.map((cell) => (
+        <button
+          key={cell.label}
+          type="button"
+          onMouseEnter={() => onHover(cell.label)}
+          onFocus={() => onHover(cell.label)}
+          onBlur={() => onHover(null)}
+          onClick={() => onPin(cell.label)}
+          aria-label={cell.label}
+          aria-pressed={pinned === cell.label}
+          className={`relative overflow-hidden bg-surface-2 outline-none focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-accent ${
+            pinned === cell.label
+              ? "z-10 ring-2 ring-ink"
+              : focus === cell.label
+                ? "z-10 ring-1 ring-ink-2"
+                : ""
+          }`}
+          style={{ containerType: "inline-size" }}
+        >
+          {cell.probs && (
+            <span
+              className="absolute inset-x-0 bottom-0 flex"
+              style={{ height: `${Math.max(cell.weight, 0.04) * 100}%` }}
+            >
+              {cell.probs.map((p, i) =>
+                p > 0.001 ? (
+                  <span
+                    key={actions[i].token}
+                    style={{
+                      width: `${p * 100}%`,
+                      background: actions[i].color,
+                    }}
+                  />
+                ) : null,
+              )}
+            </span>
+          )}
+          <span
+            className={`absolute left-[7%] top-[5%] font-mono font-semibold pointer-events-none ${
+              cell.probs ? "text-white" : "text-ink-3/70"
+            }`}
+            style={{
+              fontSize: "clamp(8px, 24cqw, 14px)",
+              textShadow: cell.probs ? "0 1px 2px rgba(0,0,0,0.85)" : undefined,
+            }}
+          >
+            {cell.label}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Order-book style action table: depth bar = frequency. */
+export function StrategyBook({
+  actions,
+  aggregate,
+  totalCombos,
+}: {
+  actions: GridAction[];
+  aggregate: number[];
+  totalCombos: number;
+}) {
+  return (
+    <div className="text-[12px]">
+      <div className="grid grid-cols-[1fr_64px_64px] px-3 h-7 items-center border-b border-line">
+        <Label>Action</Label>
+        <Label className="text-right">Freq</Label>
+        <Label className="text-right">Combos</Label>
+      </div>
+      {actions.map((a, i) => (
+        <div
+          key={a.token}
+          className="relative grid grid-cols-[1fr_64px_64px] px-3 h-7 items-center"
+        >
+          <span
+            aria-hidden
+            className="absolute inset-y-0.5 left-0 opacity-25"
+            style={{ width: `${aggregate[i] * 100}%`, background: a.color }}
+          />
+          <span className="relative flex items-center gap-1.5 font-medium text-ink">
+            <Swatch color={a.color} />
+            {a.name}
+          </span>
+          <span className="relative text-right font-mono tabular-nums text-ink">
+            {(aggregate[i] * 100).toFixed(1)}%
+          </span>
+          <span className="relative text-right font-mono tabular-nums text-ink-2">
+            {(aggregate[i] * totalCombos).toFixed(1)}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MixBar({
+  probs,
+  actions,
+}: {
+  probs: number[];
+  actions: GridAction[];
+}) {
+  return (
+    <span className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+      {probs.map((p, i) =>
+        p > 0.001 ? (
+          <span
+            key={actions[i].token}
+            style={{ width: `${p * 100}%`, background: actions[i].color }}
+          />
+        ) : null,
+      )}
+    </span>
+  );
+}
+
+/** Detail for one hand class: its mix and, postflop, every combo. */
+export function HandDetail({
+  cell,
+  actions,
+}: {
+  cell: GridCell | undefined;
+  actions: GridAction[];
+}) {
+  if (!cell) {
+    return (
+      <p className="px-3 py-3 text-[12px] text-ink-3">
+        Hover a hand for its strategy. Click to pin.
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col min-h-0 h-full">
+      <div className="px-3 py-2 border-b border-line">
+        <div className="flex items-baseline justify-between">
+          <span className="font-mono text-[15px] font-semibold text-ink">
+            {cell.label}
+          </span>
+          <span className="font-mono text-[11px] text-ink-3">
+            {cell.probs
+              ? `${(cell.weight * 100).toFixed(1)}% in range`
+              : "not in range"}
+          </span>
+        </div>
+        {cell.probs && (
+          <>
+            <div className="mt-2">
+              <MixBar probs={cell.probs} actions={actions} />
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5">
+              {actions.map((a, i) => (
+                <span
+                  key={a.token}
+                  className="flex items-center gap-1 text-[11px] text-ink-2"
+                >
+                  <Swatch color={a.color} />
+                  <span className="text-ink">{a.name}</span>
+                  <span className="font-mono tabular-nums">
+                    {((cell.probs?.[i] ?? 0) * 100).toFixed(1)}%
+                  </span>
+                </span>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+      {cell.combos.length > 0 && (
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <div className="grid grid-cols-[64px_1fr_52px] px-3 h-7 items-center sticky top-0 bg-surface-1 border-b border-line">
+            <Label>Combo</Label>
+            <Label>Mix</Label>
+            <Label className="text-right">Weight</Label>
+          </div>
+          {cell.combos.map((c) => (
+            <div
+              key={c.cards}
+              className={`grid grid-cols-[64px_1fr_52px] gap-2 px-3 h-7 items-center ${c.weight < 0.005 ? "opacity-40" : ""}`}
+            >
+              <span className="flex gap-0.5">
+                <CardChip card={c.cards.slice(0, 2)} size="sm" />
+                <CardChip card={c.cards.slice(2, 4)} size="sm" />
+              </span>
+              <MixBar probs={c.probs} actions={actions} />
+              <span className="text-right font-mono text-[11px] tabular-nums text-ink-2">
+                {(c.weight * 100).toFixed(0)}%
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Hover/pin state shared by the grid and the hand panel. */
+export function useFocusCell() {
+  const [hover, setHover] = useState<string | null>(null);
+  const [pinned, setPinned] = useState<string | null>(null);
+  return {
+    hover,
+    pinned,
+    focus: hover ?? pinned,
+    setHover,
+    togglePin: (l: string) => setPinned((p) => (p === l ? null : l)),
+  };
+}

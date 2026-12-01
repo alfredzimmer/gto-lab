@@ -1,0 +1,9 @@
+{
+  "_comment": "Bet tree for the precomputed web spot library: two flop sizes, one size per later street, one raise per street (3x or all-in). About half the default tree, so a flop solves in ~15 min. See ROADMAP.md.",
+  "streets": {
+    "flop": { "bets": [0.33, 0.75], "raises": [3.0], "bet_all_in": false },
+    "turn": { "bets": [0.66], "raises": [3.0], "bet_all_in": false },
+    "river": { "bets": [0.75], "raises": [3.0], "bet_all_in": false }
+  },
+  "max_raises": 1
+}

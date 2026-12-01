@@ -132,7 +132,7 @@ export default function RangeExplorer() {
 
   if (modelStatus === "loading") {
     return (
-      <div className="flex min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100vh-4rem)] items-center justify-center">
+      <div className="flex min-h-[calc(100dvh-var(--header-h))] items-center justify-center">
         <div className="text-slate-500">Loading GTO strategy model...</div>
       </div>
     );
@@ -140,7 +140,7 @@ export default function RangeExplorer() {
 
   if (modelStatus === "unavailable") {
     return (
-      <div className="flex min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100vh-4rem)] items-center justify-center px-4">
+      <div className="flex min-h-[calc(100dvh-var(--header-h))] items-center justify-center px-4">
         <div className="max-w-lg text-center space-y-3">
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
             Strategy model not available
@@ -156,7 +156,7 @@ export default function RangeExplorer() {
   }
 
   return (
-    <div className="min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100vh-4rem)] bg-white dark:bg-[#0a0a0a]">
+    <div className="min-h-[calc(100dvh-var(--header-h))] bg-white dark:bg-[#0a0a0a]">
       <main className="container mx-auto px-3 sm:px-6 py-3 sm:py-8 max-w-[1500px]">
         {/* On a phone the header nav already marks the page, so the title
             block collapses to nothing and gives its space to the grid. */}
