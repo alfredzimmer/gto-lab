@@ -6,15 +6,16 @@
  *        { id, type: "done", output }       output = solver JSON (string)
  *        { id, type: "error", message }
  * Iterations run in small steps so progress streams and the worker can be
- * terminated between steps.
+ * terminated between steps. The module is initialised once per worker.
  */
 
-import init, { WasmSolver } from "./wasm/postflop_rs.js";
+import init, { WasmSolver, last_panic } from "./wasm/postflop_rs.js";
 
 let ready: Promise<unknown> | null = null;
 
 self.onmessage = async (e: MessageEvent<{ id: number; spec: unknown }>) => {
   const { id, spec } = e.data;
+  let solver: WasmSolver | null = null;
   try {
     // Absolute URL: bundler-rewritten relative URLs don't resolve in a worker.
     ready ??= init({
@@ -24,7 +25,7 @@ self.onmessage = async (e: MessageEvent<{ id: number; spec: unknown }>) => {
       ),
     });
     await ready;
-    const solver = new WasmSolver(JSON.stringify(spec));
+    solver = new WasmSolver(JSON.stringify(spec));
     while (!solver.done()) {
       const reports = JSON.parse(solver.step(5)) as {
         iteration: number;
@@ -40,8 +41,24 @@ self.onmessage = async (e: MessageEvent<{ id: number; spec: unknown }>) => {
       }
     }
     self.postMessage({ id, type: "done", output: solver.output() });
-    solver.free();
   } catch (err) {
-    self.postMessage({ id, type: "error", message: String(err) });
+    // A Rust panic surfaces as "unreachable"; the panic hook kept the message.
+    let panic = "";
+    try {
+      panic = last_panic();
+    } catch {
+      // module never initialised
+    }
+    self.postMessage({
+      id,
+      type: "error",
+      message: panic ? `${err} (${panic})` : String(err),
+    });
+  } finally {
+    try {
+      solver?.free();
+    } catch {
+      // already freed or module poisoned by a panic
+    }
   }
 };

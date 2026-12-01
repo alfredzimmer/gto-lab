@@ -542,10 +542,16 @@ export function SolveProgressBar({
 }) {
   // Exploitability falls roughly like 1/t; show progress on a log scale
   // from 20% pot down to the target.
+  // Readings can hit 0 (or a hair below from float rounding): treat as done.
   const frac =
     pctPot === null
       ? 0
-      : Math.min(1, Math.max(0, Math.log(20 / pctPot) / Math.log(20 / target)));
+      : pctPot <= target
+        ? 1
+        : Math.min(
+            1,
+            Math.max(0, Math.log(20 / pctPot) / Math.log(20 / target)),
+          );
   return (
     <div className="min-w-[240px]">
       <div className="flex items-baseline justify-between gap-3">

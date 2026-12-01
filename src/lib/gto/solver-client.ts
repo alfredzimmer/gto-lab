@@ -1,6 +1,7 @@
 /**
- * Main-thread client for solver.worker.ts. One worker per page; starting a
- * new solve cancels the previous one by restarting the worker.
+ * Main-thread client for solver.worker.ts. One worker is reused across
+ * solves (so the WASM module compiles once); it is only replaced when a
+ * solve that is still running gets cancelled.
  */
 
 import type { SolveSpec, SolverOutput } from "./streets";
@@ -10,15 +11,31 @@ export interface SolveProgress {
   pct_pot: number;
 }
 
+/** Rejection reason for a solve that was cancelled. */
+export class SolveCancelled extends Error {
+  constructor() {
+    super("solve cancelled");
+    this.name = "SolveCancelled";
+  }
+}
+
 let worker: Worker | null = null;
+let running: { id: number; reject: (e: Error) => void } | null = null;
 let nextId = 1;
 
-function fresh(): Worker {
-  worker?.terminate();
-  worker = new Worker(new URL("./solver.worker.ts", import.meta.url), {
+function getWorker(): Worker {
+  worker ??= new Worker(new URL("./solver.worker.ts", import.meta.url), {
     type: "module",
   });
   return worker;
+}
+
+function cancelRunning() {
+  if (!running) return;
+  running.reject(new SolveCancelled());
+  running = null;
+  worker?.terminate(); // stop the work; a fresh worker is made on next use
+  worker = null;
 }
 
 /** Solve `spec` in the browser. `onProgress` gets exploitability readings. */
@@ -26,25 +43,25 @@ export function solveInBrowser(
   spec: SolveSpec,
   onProgress: (p: SolveProgress) => void,
 ): { result: Promise<SolverOutput>; cancel: () => void } {
-  const w = fresh();
+  cancelRunning();
+  const w = getWorker();
   const id = nextId++;
-  let settled = false;
   const result = new Promise<SolverOutput>((resolve, reject) => {
+    running = { id, reject };
     w.onmessage = (e: MessageEvent) => {
       const m = e.data;
       if (m.id !== id) return;
-      if (m.type === "progress")
+      if (m.type === "progress") {
         onProgress({ iteration: m.iteration, pct_pot: m.pct_pot });
-      else if (m.type === "done") {
-        settled = true;
-        resolve(JSON.parse(m.output) as SolverOutput);
-      } else if (m.type === "error") {
-        settled = true;
-        reject(new Error(m.message));
+        return;
       }
+      running = null;
+      if (m.type === "done") resolve(JSON.parse(m.output) as SolverOutput);
+      else reject(new Error(m.message));
     };
     w.onerror = (e) => {
-      settled = true;
+      running = null;
+      worker = null; // a broken worker is not reused
       reject(new Error(e.message || "solver worker failed"));
     };
     w.postMessage({ id, spec });
@@ -52,10 +69,7 @@ export function solveInBrowser(
   return {
     result,
     cancel: () => {
-      if (!settled && worker === w) {
-        w.terminate();
-        worker = null;
-      }
+      if (running?.id === id) cancelRunning();
     },
   };
 }
