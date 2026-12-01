@@ -38,7 +38,11 @@ pub enum Node {
     },
     Chance {
         board_len: usize,
+        /// One child per dealt card, except cards covered by `iso`.
         children: Vec<(u8, Node)>,
+        /// Cards whose subtree is a suit-swapped copy of another child:
+        /// (card, index into `children`, index into the builder's `swaps`).
+        iso: Vec<(u8, usize, usize)>,
     },
     Decision {
         player: usize,
@@ -48,8 +52,8 @@ pub enum Node {
         /// Action history; only set on the starting street (empty after a
         /// chance node) to save memory on large trees.
         /// Filled by the solver: [action][hand], row-major.
-        regret: Vec<f32>,
-        strat: Vec<f32>,
+        regret: crate::store::Store,
+        strat: crate::store::Store,
     },
 }
 
@@ -69,6 +73,10 @@ pub struct Builder<'a> {
     pub stack: f64,
     pub bt: &'a BetTree,
     pub start_len: usize,
+    /// Suit transpositions under which both ranges and the starting board
+    /// are invariant (see `iso::range_swaps`). A dealt card is solved once per class of cards
+    /// that a swap fixing the board maps onto each other. Empty = no sharing.
+    pub swaps: &'a [[u8; 2]],
 }
 
 /// Python's f"{x:.2f}".rstrip("0").rstrip(".")
@@ -146,8 +154,8 @@ impl<'a> Builder<'a> {
             actions: acts.into_iter().map(|(l, _)| l).collect(),
             children,
             path: s.path.clone(),
-            regret: Vec::new(),
-            strat: Vec::new(),
+            regret: crate::store::Store::Full(Vec::new()),
+            strat: crate::store::Store::Full(Vec::new()),
         }
     }
 
@@ -188,9 +196,23 @@ impl<'a> Builder<'a> {
             return Node::Terminal { showdown: true, folder: 0, inv, board: board.to_vec() };
         }
         let all_in = inv[0].max(inv[1]) >= self.stack - EPS;
-        let mut children = Vec::new();
+        // Swaps that map this board onto itself.
+        let live: Vec<usize> =
+            (0..self.swaps.len()).filter(|&k| crate::iso::fixes_board(self.swaps[k], board)).collect();
+        let mut children: Vec<(u8, Node)> = Vec::new();
+        let mut iso = Vec::new();
         for card in 0..52u8 {
             if board.contains(&card) {
+                continue;
+            }
+            // A card is a copy if a live swap maps it to a lower card that
+            // has its own child (lower suits are canonical within a class).
+            let image = live.iter().find_map(|&k| {
+                let img = crate::iso::swap_card(self.swaps[k], card);
+                (img < card).then(|| children.iter().position(|(c, _)| *c == img).map(|i| (i, k))).flatten()
+            });
+            if let Some((idx, k)) = image {
+                iso.push((card, idx, k));
                 continue;
             }
             let mut nb = board.to_vec();
@@ -210,6 +232,6 @@ impl<'a> Builder<'a> {
             };
             children.push((card, child));
         }
-        Node::Chance { board_len: board.len(), children }
+        Node::Chance { board_len: board.len(), children, iso }
     }
 }

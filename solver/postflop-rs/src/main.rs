@@ -31,12 +31,13 @@ fn main() {
     });
     let s = session.stats;
     eprintln!(
-        "hands {}/{}; tree {} decision, {} chance, {} terminal; setup {:.1}s",
+        "hands {}/{}; tree {} decision, {} chance, {} terminal; storage {:.2} GB; setup {:.1}s",
         session.solver.hands[0].len(),
         session.solver.hands[1].len(),
         s.decision,
         s.chance,
         s.terminal,
+        s.storage_bytes as f64 / 1e9,
         t0.elapsed().as_secs_f64()
     );
 
