@@ -26,6 +26,59 @@ pub struct Spec {
     /// Solve each class of suit-isomorphic dealt cards once (default on).
     #[serde(default = "default_true")]
     pub isomorphism: bool,
+    /// Node locks on starting-street decision nodes.
+    #[serde(default)]
+    pub locks: Vec<LockSpec>,
+}
+
+/// Fix one player's strategy at one node. `strategy[action][combo]` over
+/// the 1326 combos (index order of `cards::combos`), actions in the node's
+/// order. A combo whose weights are all zero is not locked (solved as
+/// usual); others are normalized. Only starting-street nodes can be locked
+/// (they are the ones with paths).
+#[derive(Deserialize, Clone)]
+pub struct LockSpec {
+    pub path: String,
+    pub strategy: Vec<Vec<f64>>,
+}
+
+/// Attach each lock to its node. Errors on an unknown path or a strategy
+/// whose shape doesn't match the node.
+fn apply_locks(node: &mut Node, locks: &[LockSpec], combos: [&[u16]; 2], found: &mut Vec<bool>) -> Result<(), String> {
+    if let Node::Decision { player, actions, children, path, lock, .. } = node {
+        if let Some(k) = locks.iter().position(|l| &l.path == path) {
+            let spec = &locks[k];
+            if spec.strategy.len() != actions.len() || spec.strategy.iter().any(|r| r.len() != 1326) {
+                return Err(format!(
+                    "lock at {:?}: need {} rows ({}) of 1326 weights",
+                    path,
+                    actions.len(),
+                    actions.join(", ")
+                ));
+            }
+            if spec.strategy.iter().flatten().any(|&x| !(x >= 0.0) || !x.is_finite()) {
+                return Err(format!("lock at {path:?}: weights must be finite and >= 0"));
+            }
+            let hs = combos[*player];
+            let h = hs.len();
+            let mut l = crate::tree::Lock { sigma: vec![0.0; actions.len() * h], locked: vec![false; h] };
+            for (i, &c) in hs.iter().enumerate() {
+                let total: f64 = spec.strategy.iter().map(|r| r[c as usize]).sum();
+                if total > 0.0 {
+                    l.locked[i] = true;
+                    for (a, row) in spec.strategy.iter().enumerate() {
+                        l.sigma[a * h + i] = (row[c as usize] / total) as f32;
+                    }
+                }
+            }
+            *lock = Some(l);
+            found[k] = true;
+        }
+        for c in children {
+            apply_locks(c, locks, combos, found)?; // stops at chance nodes
+        }
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -95,9 +148,12 @@ fn count(node: &Node, s: &mut TreeStats, hands: [usize; 2], bytes_per_cell: usiz
 }
 
 fn collect(node: &Node, out: &mut Vec<NodeOut>, hands: [usize; 2]) {
-    if let Node::Decision { player, actions, children, strat, path, .. } = node {
+    if let Node::Decision { player, actions, children, strat, path, lock, .. } = node {
         let h = hands[*player];
-        let sigma = Solver::average_strategy(&strat.read(), actions.len(), h);
+        let mut sigma = Solver::average_strategy(&strat.read(), actions.len(), h);
+        if let Some(l) = lock {
+            l.apply(&mut sigma, h);
+        }
         out.push(NodeOut {
             path: path.clone(),
             player: *player,
@@ -136,11 +192,23 @@ impl Session {
         }
         // Only swaps that also fix the starting board: the history before a
         // chance node is symmetric only under those.
-        let swaps = if spec.isomorphism { crate::iso::range_swaps([&spec.oop, &spec.ip], &board) } else { vec![] };
+        let mut swaps = if spec.isomorphism { crate::iso::range_swaps([&spec.oop, &spec.ip], &board) } else { vec![] };
+        // A lock that isn't symmetric under a swap breaks that symmetry.
+        swaps.retain(|(_, perm)| {
+            spec.locks.iter().all(|l| l.strategy.iter().all(|row| row.len() == 1326 && (0..1326).all(|c| row[c] == row[perm[c] as usize])))
+        });
         let swap_pairs: Vec<[u8; 2]> = swaps.iter().map(|(sw, _)| *sw).collect();
         let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len(), swaps: &swap_pairs }
             .build(&board);
-        let solver = Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root, &swaps, spec.compress)?;
+        let mut solver = Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root, &swaps, spec.compress)?;
+        if !spec.locks.is_empty() {
+            let mut found = vec![false; spec.locks.len()];
+            let combos = [&solver.hands[0].combo[..], &solver.hands[1].combo[..]];
+            apply_locks(&mut solver.root, &spec.locks, combos, &mut found)?;
+            if let Some(k) = found.iter().position(|f| !f) {
+                return Err(format!("lock path {:?} is not a decision node on the starting street", spec.locks[k].path));
+            }
+        }
         let mut stats = TreeStats::default();
         let hands = [solver.hands[0].len(), solver.hands[1].len()];
         count(&solver.root, &mut stats, hands, if spec.compress { 2 } else { 4 });

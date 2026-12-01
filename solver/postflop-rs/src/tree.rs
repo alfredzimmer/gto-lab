@@ -29,6 +29,27 @@ fn street_name(board_len: usize) -> &'static str {
     }
 }
 
+/// A node-locked strategy: `sigma[action * H + hand]` for the acting
+/// player's hands; only hands with `locked[hand]` use it, the rest are
+/// solved as usual.
+pub struct Lock {
+    pub sigma: Vec<f32>,
+    pub locked: Vec<bool>,
+}
+
+impl Lock {
+    /// Overwrite the locked hands' rows of `sigma` (actions x `h` hands).
+    pub fn apply(&self, sigma: &mut [f32], h: usize) {
+        for (row, lrow) in sigma.chunks_exact_mut(h).zip(self.sigma.chunks_exact(h)) {
+            for ((x, &l), &on) in row.iter_mut().zip(lrow).zip(&self.locked) {
+                if on {
+                    *x = l;
+                }
+            }
+        }
+    }
+}
+
 pub enum Node {
     Terminal {
         showdown: bool,
@@ -58,6 +79,8 @@ pub enum Node {
         /// Filled by the solver: [action][hand], row-major.
         regret: crate::store::Store,
         strat: crate::store::Store,
+        /// Node lock (starting street only; see api::LockSpec).
+        lock: Option<Lock>,
     },
 }
 
@@ -161,6 +184,7 @@ impl<'a> Builder<'a> {
             path: s.path.clone(),
             regret: crate::store::Store::Full(Vec::new()),
             strat: crate::store::Store::Full(Vec::new()),
+            lock: None,
         }
     }
 

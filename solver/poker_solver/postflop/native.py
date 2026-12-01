@@ -46,13 +46,17 @@ def solve(
     verbose: bool = False,
     compress: bool = False,
     isomorphism: bool = True,
+    locks: list[dict] | None = None,
 ) -> dict:
     """Solve a spot natively. Returns the parsed output JSON: exploitability
     trace, EVs, hand lists and starting-street strategies.
 
     `compress` stores regrets and strategy sums as 16-bit integers: half the
     memory, slightly noisier early iterations, same convergence.
-    `isomorphism` solves each class of suit-isomorphic dealt cards once."""
+    `isomorphism` solves each class of suit-isomorphic dealt cards once.
+    `locks`: [{"path": "x b5", "strategy": [[1326 weights] per action]}]
+    fixes a player's strategy at a starting-street node (combos whose
+    weights are all zero stay free)."""
     if not available():
         raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
     _check_fresh()
@@ -68,6 +72,7 @@ def solve(
         "target_pct_pot": target_pct_pot,
         "compress": compress,
         "isomorphism": isomorphism,
+        "locks": locks or [],
     }
     with tempfile.TemporaryDirectory() as d:
         spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"
