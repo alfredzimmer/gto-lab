@@ -1,0 +1,112 @@
+"""Solve 6-max preflop and export per-position strategies and postflop spots.
+
+Usage:
+  python scripts/solve_preflop.py --iters 2000 --out poker_solver/preflop/preflop_6max.json
+
+Output:
+- `nodes`: every decision (path, position, actions, strategy[action][169]).
+- `spots`: every heads-up pot that reaches the flop, with each player's range
+  (169 class weights = probability of the class reaching that pot), the pot
+  and effective stack. These feed the postflop spot library (Phase 4):
+  `poker_solver.preflop.classes.to_combos` turns a range into 1326 weights.
+"""
+
+import argparse
+import json
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from poker_solver.preflop.classes import NAMES, PRIOR  # noqa: E402
+from poker_solver.preflop.game import Decision, Terminal, walk  # noqa: E402
+from poker_solver.preflop.solver import PreflopSolver  # noqa: E402
+
+
+def _r(x):
+    return [round(float(v), 5) for v in x]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--iters", type=int, default=2000)
+    ap.add_argument("--every", type=int, default=250)
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+
+    s = PreflopSolver()
+    start = time.time()
+
+    def report(t, solver):
+        nc = solver.nash_conv()
+        print(f"iter {t:5d}  {time.time() - start:6.1f}s  NashConv {nc['total']:.6f} bb")
+
+    s.run(args.iters, callback=report, every=args.every)
+    nc = s.nash_conv()
+    pos = s.cfg.positions
+
+    nodes = []
+    for d in s.decisions:
+        sigma = s.average_strategy(d)
+        w = s.reach_at(d)[d.player] * PRIOR  # this player's range at the node
+        nodes.append(
+            {
+                "path": d.path,
+                "position": pos[d.player],
+                "actions": d.actions,
+                # how often each action is taken by the range that gets here
+                "frequency": _r(sigma @ w / max(float(w.sum()), 1e-12)),
+                "strategy": [_r(row) for row in sigma],
+            }
+        )
+
+    spots = []
+    seen: dict[str, int] = {}
+    for t in walk(s.root):
+        if not isinstance(t, Terminal) or t.kind != "called":
+            continue
+        a, b = t.pair
+        oop, ip = (a, b) if s.cfg.in_position(pos[b], pos[a]) else (b, a)
+        reach = s.reach_at(t)
+        mass = float(reach[oop] @ PRIOR)
+        if mass < 1e-4 or float(reach[ip] @ PRIOR) < 1e-4:
+            continue  # line is (almost) never played
+        base = f"{pos[ip]}_vs_{pos[oop]}_{t.pot_type}"
+        seen[base] = seen.get(base, 0) + 1
+        spots.append(
+            {
+                # Same matchup can arise by different lines (3-bet vs squeeze).
+                "id": base if seen[base] == 1 else f"{base}_{seen[base]}",
+                "path": t.path,
+                "pot_type": t.pot_type,
+                "oop": pos[oop],
+                "ip": pos[ip],
+                "pot": round(t.pot, 4),
+                "stack": round(s.cfg.stack - t.contrib[a], 4),
+                "ranges": {"oop": _r(reach[oop]), "ip": _r(reach[ip])},
+            }
+        )
+
+    out = {
+        "config": asdict(s.cfg),
+        "classes": NAMES,
+        "iterations": s.iterations,
+        "nash_conv_bb": nc["total"],
+        "ev_bb": dict(zip(pos, _r(nc["ev"]))),
+        "nodes": nodes,
+        "spots": spots,
+    }
+    print(f"NashConv {nc['total']:.6f} bb; {len(nodes)} decisions; {len(spots)} postflop spots")
+    for p, v in zip(pos, nc["ev"]):
+        print(f"  EV {p:3s} {v:+.3f} bb/hand")
+    if args.out:
+        Path(args.out).write_text(json.dumps(out))
+        print(f"wrote {args.out}")
+
+
+if __name__ == "__main__":
+    main()

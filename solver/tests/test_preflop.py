@@ -1,0 +1,139 @@
+"""Preflop solver (Phase 3 of ROADMAP.md)."""
+
+import numpy as np
+import pytest
+
+from poker_solver.preflop.classes import (
+    CLASS_OF_COMBO,
+    COMBO_COUNT,
+    NAMES,
+    equity_table,
+    to_combos,
+)
+from poker_solver.preflop.game import HU_PUSH_FOLD, PreflopConfig, Terminal, build_tree, walk
+from poker_solver.preflop.solver import PreflopSolver
+
+IDX = {n: i for i, n in enumerate(NAMES)}
+
+
+def test_classes():
+    assert len(NAMES) == 169 and len(set(NAMES)) == 169
+    assert COMBO_COUNT.sum() == 1326
+    assert COMBO_COUNT[IDX["AA"]] == 6
+    assert COMBO_COUNT[IDX["AKs"]] == 4
+    assert COMBO_COUNT[IDX["AKo"]] == 12
+    assert COMBO_COUNT[IDX["72o"]] == 12
+    w = np.zeros(169)
+    w[IDX["AKs"]] = 1
+    assert to_combos(w).sum() == 4
+    assert NAMES[CLASS_OF_COMBO[0]] == "32s"  # combo 0 is (2c, 3c)
+    assert NAMES[CLASS_OF_COMBO[12]] == "22"  # combo 12 is (2c, 2d)
+
+
+def test_equity_table_sanity():
+    eq, compat = equity_table()
+    np.testing.assert_allclose(eq + eq.T, 1.0, atol=1e-4)
+    assert eq[IDX["AA"], IDX["KK"]] == pytest.approx(0.82, abs=0.01)
+    assert eq[IDX["AKo"], IDX["QQ"]] == pytest.approx(0.43, abs=0.015)
+    assert eq[IDX["AKs"], IDX["22"]] == pytest.approx(0.50, abs=0.015)
+    assert eq[IDX["72o"], IDX["AA"]] == pytest.approx(0.12, abs=0.015)
+    assert compat[IDX["AA"], IDX["AA"]] == 6
+    assert compat[IDX["AKs"], IDX["AKs"]] == 12
+    assert compat[IDX["AA"], IDX["KK"]] == 36
+    # Each combo is compatible with exactly 1225 others.
+    np.testing.assert_allclose(compat.sum(axis=1), COMBO_COUNT * 1225)
+
+
+def test_tree_shape_6max():
+    root = build_tree(PreflopConfig())
+    terms = [t for t in walk(root) if isinstance(t, Terminal)]
+    # every pot that continues is heads-up
+    for t in terms:
+        if t.kind != "fold":
+            assert len(set(t.pair)) == 2
+    called = {(t.pair, t.pot_type) for t in terms if t.kind == "called"}
+    assert len({p for p, k in called if k == "srp"}) == 15  # every opener/caller pair
+    assert ((3, 5), "srp") in called  # BTN open, BB call
+    # squeezes create 3-bet pots between the squeezer and opener or caller
+    assert any(t.path.endswith("CO:c") and t.pot_type == "3bp" for t in terms if t.kind == "called")
+    # all-in only when someone actually has 100bb in
+    for t in terms:
+        if t.kind == "allin":
+            assert max(t.contrib) == pytest.approx(100.0)
+
+
+def test_hu_push_fold_converges_to_equilibrium():
+    """2-player push/fold at 10bb: the model is exact here, so NashConv
+    must go to ~0."""
+    s = PreflopSolver(PreflopConfig(**HU_PUSH_FOLD))
+    s.run(1500)
+    nc = s.nash_conv()
+    assert nc["total"] < 0.005, nc
+    assert sum(nc["ev"]) == pytest.approx(0.0, abs=1e-9)
+
+    push = s.average_strategy(s.root)[1]
+    call_node = s.root.children[1]
+    call = s.average_strategy(call_node)[1]
+    assert push[IDX["AA"]] > 0.99 and push[IDX["A2o"]] > 0.99
+    assert call[IDX["AA"]] > 0.99 and call[IDX["72o"]] < 0.01
+    # Known 10bb Nash: SB shoves roughly 55-60%, BB calls roughly 35-40%.
+    from poker_solver.preflop.classes import PRIOR
+
+    assert 0.5 < push @ PRIOR < 0.66
+    assert 0.3 < call @ PRIOR < 0.45
+
+
+@pytest.fixture(scope="module")
+def six_max():
+    s = PreflopSolver()
+    s.run(400)
+    return s
+
+
+def test_six_max_sanity(six_max):
+    s = six_max
+    from poker_solver.preflop.classes import PRIOR
+
+    def opening(pos):
+        node = s.root
+        while s.cfg.positions[node.player] != pos:
+            node = node.children[0]
+        return s.average_strategy(node)[1]
+
+    freqs = [opening(p) @ PRIOR for p in ("UTG", "HJ", "CO", "BTN", "SB")]
+    utg = opening("UTG")
+    assert utg[IDX["AA"]] > 0.95 and utg[IDX["72o"]] < 0.05
+    # Ranges widen with position, and UTG stays in a realistic 6-max band.
+    assert all(a < b for a, b in zip(freqs, freqs[1:])), freqs
+    assert 0.10 < freqs[0] < 0.22, freqs
+    nc = s.nash_conv()
+    assert nc["total"] < 0.05, nc
+    assert nc["ev"].sum() == pytest.approx(0.0, abs=1e-9)  # zero-sum
+
+
+def test_exported_spot_feeds_postflop_solver():
+    """The checked-in preflop solution exports heads-up spots whose ranges
+    plug straight into the postflop solver."""
+    import json
+    from pathlib import Path
+
+    from poker_solver.postflop.cards import parse_board
+    from poker_solver.postflop.solver import PostflopSolver
+    from poker_solver.preflop.classes import to_combos
+
+    data = json.loads(
+        (Path(__file__).parents[1] / "poker_solver/preflop/preflop_6max.json").read_text()
+    )
+    spots = {s["id"]: s for s in data["spots"]}
+    spot = spots["BTN_vs_BB_srp"]
+    assert (spot["ip"], spot["oop"]) == ("BTN", "BB")
+    assert spot["pot"] == pytest.approx(5.5) and spot["stack"] == pytest.approx(97.5)
+    oop, ip = np.array(spot["ranges"]["oop"]), np.array(spot["ranges"]["ip"])
+    assert oop[IDX["AA"]] < 0.5  # BB 3-bets aces most of the time instead of flatting
+    assert ip[IDX["72o"]] < 0.05 and ip[IDX["A5s"]] > 0.9
+
+    solver = PostflopSolver(
+        parse_board("Kh9d5c2sJh"), (to_combos(oop), to_combos(ip)), spot["pot"], spot["stack"]
+    )
+    solver.run(200)
+    assert solver.exploitability()["pct_pot"] < 0.5
