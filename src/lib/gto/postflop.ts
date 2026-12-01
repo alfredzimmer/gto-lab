@@ -25,6 +25,14 @@ export interface PostflopNode {
   actions: string[];
   /** strategy[action][hand], hands as in `hands[player]` */
   strategy: number[][];
+  /**
+   * Browser-solved streets only: ev[player][hand] in the solver's zero-sum
+   * convention (relative to owning half the street's starting pot plus
+   * what you've put in this street), and equity[player][hand] 0..1 vs the
+   * opponent's range here. null where the hand can't be here.
+   */
+  ev?: (number | null)[][];
+  equity?: (number | null)[][];
 }
 
 export interface PostflopSolution {
@@ -275,7 +283,17 @@ export interface PostflopGrid {
     label: string;
     weight: number;
     probs: number[] | null;
-    combos: { cards: string; probs: number[]; weight: number }[];
+    combos: {
+      cards: string;
+      probs: number[];
+      weight: number;
+      /** pot share in bb (see postflopGrid), when the node has details */
+      ev?: number;
+      equity?: number;
+    }[];
+    /** reach-weighted class averages, when the node has details */
+    ev?: number;
+    equity?: number;
   }[];
   aggregate: number[];
   /** weighted combos in the acting range */
@@ -287,6 +305,12 @@ export function postflopGrid(
   s: IndexedSolution,
   node: PostflopNode,
   reach: [number[], number[]],
+  /**
+   * Added to the solver's EVs to show them as the acting player's expected
+   * share of the pot: half the street's starting pot plus what they've put
+   * in this street (see streetContrib).
+   */
+  evOffset = 0,
 ): PostflopGrid {
   const hands = s.sol.hands[node.player];
   const r = reach[node.player];
@@ -296,7 +320,12 @@ export function postflopGrid(
     w: 0,
     p: new Array(na).fill(0),
     combos: [] as PostflopGrid["cells"][number]["combos"],
+    evW: 0,
+    ev: 0,
+    eq: 0,
   }));
+  const evs = node.ev?.[node.player];
+  const eqs = node.equity?.[node.player];
   const aggregate = new Array(na).fill(0);
   let total = 0;
   hands.forEach((h, idx) => {
@@ -305,8 +334,17 @@ export function postflopGrid(
     const w = r[idx];
     const probs = node.strategy.map((row) => row[idx]);
     const cell = sums[ci];
-    cell.combos.push({ cards: displayCombo(h), probs, weight: w });
+    const ev = evs?.[idx];
+    const eq = eqs?.[idx];
+    const detail =
+      ev != null && eq != null ? { ev: ev + evOffset, equity: eq } : {};
+    cell.combos.push({ cards: displayCombo(h), probs, weight: w, ...detail });
     if (w <= 0) return;
+    if (detail.ev !== undefined) {
+      cell.evW += w;
+      cell.ev += w * detail.ev;
+      cell.eq += w * detail.equity;
+    }
     cell.w += w;
     total += w;
     probs.forEach((p, k) => {
@@ -324,6 +362,7 @@ export function postflopGrid(
           ? c.p.map((v) => v / c.w)
           : null,
       combos: c.combos.sort((a, b) => b.weight - a.weight),
+      ...(c.evW > 0 ? { ev: c.ev / c.evW, equity: c.eq / c.evW } : {}),
     })),
     aggregate: aggregate.map((v) => (total > 0 ? v / total : 0)),
     totalCombos: total,
