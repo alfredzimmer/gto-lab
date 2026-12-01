@@ -18,10 +18,8 @@ SRC = ROOT / "poker_solver/preflop/preflop_6max.json"
 DST = ROOT.parent / "public/data/preflop-6max.json"
 
 
-def main():
-    src = Path(sys.argv[1]) if len(sys.argv) > 1 else SRC
-    dst = Path(sys.argv[2]) if len(sys.argv) > 2 else DST
-    d = json.loads(src.read_text())
+def web_payload(d: dict) -> dict:
+    """The trimmed structure written to public/data (also used by the sync test)."""
     cfg = d["config"]
     out = {
         "positions": cfg["positions"],
@@ -35,6 +33,8 @@ def main():
                 "path": n["path"],
                 "position": n["position"],
                 "actions": n["actions"],
+                "trained": n["trained"],
+                "rare": n["rare"],
                 "strategy": [[round(p, 3) for p in row] for row in n["strategy"]],
             }
             for n in d["nodes"]
@@ -43,7 +43,15 @@ def main():
             {k: s[k] for k in ("id", "path", "matchup", "pot_type", "rare", "ip", "oop", "pot", "stack")}
             for s in d["spots"]
         ],
+        "folds": d["folds"],
     }
+    return out
+
+
+def main():
+    src = Path(sys.argv[1]) if len(sys.argv) > 1 else SRC
+    dst = Path(sys.argv[2]) if len(sys.argv) > 2 else DST
+    out = web_payload(json.loads(src.read_text()))
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(json.dumps(out, separators=(",", ":")))
     print(f"wrote {dst} ({dst.stat().st_size // 1024} KB, {len(out['nodes'])} nodes)")

@@ -12,9 +12,8 @@ import {
   describeLine,
   fmt,
   lineFrequency,
-  opponentsReach,
+  reachAlong,
   toCallAt,
-  UNREACHED,
   loadPreflopTree,
   preflopGrid,
   stateAt,
@@ -41,23 +40,22 @@ export default function PreflopExplorer() {
     [tree, tokens],
   );
   const decision = state?.kind === "decision" ? state.node : null;
-  // A node the opponents never reach was never trained: its strategy is the
-  // uniform placeholder, so it is not shown as solved play.
-  const unreached = useMemo(
-    () =>
-      tree && decision
-        ? opponentsReach(tree, tokens, decision.position) < UNREACHED
-        : false,
-    [tree, tokens, decision],
-  );
+  // An untrained node holds the uniform placeholder, not solved play.
+  const unreached = decision ? !decision.trained : false;
   const node = unreached ? null : decision;
-  const freq = useMemo(
-    () => (tree && tokens.length > 0 ? lineFrequency(tree, tokens) : null),
+  // One walk of the line per change, shared by the grid and the frequency.
+  const reach = useMemo(
+    () => (tree ? reachAlong(tree, tokens) : null),
     [tree, tokens],
   );
+  const freq =
+    tree && reach && tokens.length > 0
+      ? lineFrequency(tree, tokens, reach)
+      : null;
   const grid = useMemo(
-    () => (tree && node ? preflopGrid(tree, tokens, node) : null),
-    [tree, tokens, node],
+    () =>
+      tree && node && reach ? preflopGrid(tree, tokens, node, reach) : null,
+    [tree, tokens, node, reach],
   );
   const contrib = useMemo(
     () => (tree ? contributions(tree, tokens) : {}),
@@ -161,7 +159,7 @@ export default function PreflopExplorer() {
           </span>
           <span className="text-slate-600 dark:text-slate-400">
             {describeLine(tokens)}
-            {freq !== null && freq >= UNREACHED && (
+            {freq !== null && freq > 0 && (
               <span
                 className="ml-2 text-slate-400"
                 title="How often this exact line happens in the solved strategy, as a share of all deals"
@@ -176,7 +174,7 @@ export default function PreflopExplorer() {
                 {node.position}
               </span>{" "}
               to act
-              {toCall > 0 && (
+              {toCall > 0 && node.actions.includes("c") && (
                 <>
                   {" "}
                   · <span className="font-mono">{fmt(toCall)} BB</span> to call
@@ -240,6 +238,12 @@ export default function PreflopExplorer() {
           )}
         </div>
 
+        {node?.rare && (
+          <div className="mb-3 text-xs text-amber-700 dark:text-amber-400">
+            Rare line: some player takes it with under 0.01% of hands, so this
+            strategy rests on very little data.
+          </div>
+        )}
         {node && grid && (
           <RangeGrid
             grid={grid}
