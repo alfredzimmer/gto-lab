@@ -1,17 +1,6 @@
-import type { Metadata } from "next";
-import { Suspense } from "react";
-import PostflopExplorer from "./PostflopExplorer";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = {
-  title: "Postflop",
-  description:
-    "Solved 6-max flop strategies: walk the flop action and see every hand's strategy, combo by combo.",
-};
-
-export default function PostflopPage() {
-  return (
-    <Suspense>
-      <PostflopExplorer />
-    </Suspense>
-  );
+/** Preflop and flop are one continuous study line now. */
+export default function Page() {
+  redirect("/study");
 }
