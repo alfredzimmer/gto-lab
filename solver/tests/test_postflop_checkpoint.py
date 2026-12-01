@@ -24,6 +24,15 @@ def test_resume_matches_an_uninterrupted_run(tmp_path, compress):
     assert resumed["ev"] == straight["ev"]
 
 
+def test_resume_at_budget_still_reports_and_ignores_number_spelling(tmp_path):
+    ck = tmp_path / "state.bin"
+    first = native.solve(TURN, RANGES, 10, 45, 20, report_every=20, save_state=ck)
+    # Same game written with floats; nothing left to run but output.
+    again = native.solve(TURN, RANGES, 10.0, 45.0, 20, report_every=20, resume_state=ck)
+    assert again["exploitability"][-1]["bb"] == pytest.approx(first["exploitability"][-1]["bb"])
+    assert again["nodes"] == first["nodes"]
+
+
 def test_checkpoint_from_another_game_is_rejected(tmp_path):
     ck = tmp_path / "state.bin"
     native.solve(TURN, RANGES, 10, 45, 5, report_every=5, save_state=ck)

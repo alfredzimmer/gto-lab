@@ -18,8 +18,9 @@ pub struct StreetSizes {
     #[serde(default)]
     pub geometric: bool,
     /// OOP's lead sizes on the turn/river when IP made the last bet or raise
-    /// on the previous street (a "donk" bet). None = use `bets`; empty = OOP
-    /// can only check there.
+    /// on the previous street (a "donk" bet). They replace every lead option
+    /// there (`bets`, `geometric`, `bet_all_in`, `all_in_spr`). None = lead
+    /// as usual; empty = OOP can only check there.
     #[serde(default)]
     pub donk: Option<Vec<f64>>,
 }
@@ -186,19 +187,19 @@ impl<'a> Builder<'a> {
             let cur_pot = self.pot + s.inv[0] + s.inv[1];
             // OOP leading into last street's aggressor uses the donk sizes.
             let donk = p == 0 && s.n_bets == 0 && !s.checked && s.prev_aggressor == Some(1);
-            let bets = match (&sizes.donk, donk) {
-                (Some(d), true) => d,
-                _ => &sizes.bets,
+            let (bets, extras) = match (&sizes.donk, donk) {
+                (Some(d), true) => (d, false),
+                _ => (&sizes.bets, true),
             };
             for &f in bets {
                 add_aggr((f * cur_pot).max(1.0), &mut out);
             }
-            if sizes.geometric {
+            if extras && sizes.geometric {
                 let streets_left = (6 - s.board.len()) as f64;
                 let f = ((1.0 + 2.0 * remaining / cur_pot).powf(1.0 / streets_left) - 1.0) / 2.0;
                 add_aggr((f * cur_pot).max(1.0), &mut out);
             }
-            if sizes.bet_all_in || self.bt.all_in_spr.is_some_and(|x| remaining <= x * cur_pot + EPS) {
+            if extras && (sizes.bet_all_in || self.bt.all_in_spr.is_some_and(|x| remaining <= x * cur_pot + EPS)) {
                 add_aggr(remaining, &mut out);
             }
         } else {
@@ -371,6 +372,13 @@ mod tests {
         let bt = tree(st(&[0.5]), turn, st(&[0.5]));
         let root = build(&bt, 10.0, 100.0);
         assert_eq!(actions(walk(&root, &["x", "b", "c"])), vec!["x"]); // IP bet flop
+        // Empty donk sizes also rule out the jam and geometric leads.
+        let mut turn = st(&[0.5]);
+        turn.donk = Some(vec![]);
+        turn.bet_all_in = true;
+        turn.geometric = true;
+        let bt2 = tree(st(&[0.5]), turn, st(&[0.5]));
+        assert_eq!(actions(walk(&build(&bt2, 10.0, 100.0), &["x", "b", "c"])), vec!["x"]);
         assert!(actions(walk(&root, &["x", "x"])).len() > 1); // no aggressor
         assert!(actions(walk(&root, &["b", "c"])).len() > 1); // OOP was the aggressor
     }

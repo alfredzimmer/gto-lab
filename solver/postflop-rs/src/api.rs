@@ -3,6 +3,7 @@
 //! can report progress or stop early.
 
 use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
 
 use crate::cards::parse_board;
 use crate::solver::Solver;
@@ -30,14 +31,16 @@ pub struct Spec {
     #[serde(default)]
     pub locks: Vec<LockSpec>,
     /// Also output each player's per-hand EV and equity at every
-    /// starting-street node (costs a few extra tree passes).
+    /// starting-street node. Costs two value passes over each such node's
+    /// subtree plus one runout enumeration per node: seconds on a flop.
     #[serde(default)]
     pub node_details: bool,
     /// Rake as a fraction of the pot (e.g. 0.05) and its cap in bb.
     #[serde(default)]
     pub rake_rate: f64,
+    /// None = uncapped.
     #[serde(default)]
-    pub rake_cap: f64,
+    pub rake_cap: Option<f64>,
 }
 
 /// Fix one player's strategy at one node. `strategy[action][combo]` over
@@ -56,6 +59,9 @@ pub struct LockSpec {
 fn apply_locks(node: &mut Node, locks: &[LockSpec], combos: [&[u16]; 2], found: &mut Vec<bool>) -> Result<(), String> {
     if let Node::Decision { player, actions, children, path, lock, .. } = node {
         if let Some(k) = locks.iter().position(|l| &l.path == path) {
+            if found[k] {
+                return Err(format!("lock path {path:?} reached twice"));
+            }
             let spec = &locks[k];
             if spec.strategy.len() != actions.len() || spec.strategy.iter().any(|r| r.len() != 1326) {
                 return Err(format!(
@@ -92,20 +98,60 @@ fn apply_locks(node: &mut Node, locks: &[LockSpec], combos: [&[u16]; 2], found: 
 
 const CHECKPOINT_MAGIC: &[u8] = b"PFRS-CK1";
 
-/// FNV-1a of the spec with run settings removed (keys sorted by serde_json).
-fn fingerprint(spec_json: &str) -> Result<u64, String> {
-    let mut v: serde_json::Value = serde_json::from_str(spec_json).map_err(|e| format!("bad spec: {e}"))?;
-    if let Some(m) = v.as_object_mut() {
-        for k in ["iterations", "report_every", "target_pct_pot", "node_details"] {
-            m.remove(k);
+/// FNV-1a over the parsed game: board, pot, stack, ranges, bet tree,
+/// locks, rake, storage and isomorphism settings (not the run settings).
+/// Hashing parsed values means "10" and "10.0", or a default spelled out
+/// vs omitted, give the same fingerprint.
+fn fingerprint(spec: &Spec, board: &[u8]) -> u64 {
+    struct Fnv(u64);
+    impl Fnv {
+        fn bytes(&mut self, b: &[u8]) {
+            for &x in b {
+                self.0 ^= x as u64;
+                self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        fn f(&mut self, x: f64) {
+            self.bytes(&x.to_le_bytes());
+        }
+        fn fs(&mut self, xs: &[f64]) {
+            self.bytes(&(xs.len() as u64).to_le_bytes());
+            xs.iter().for_each(|&x| self.f(x));
+        }
+        fn opt(&mut self, x: Option<f64>) {
+            self.f(x.unwrap_or(f64::NAN));
+        }
+        fn s(&mut self, t: &str) {
+            self.bytes(&(t.len() as u64).to_le_bytes());
+            self.bytes(t.as_bytes());
         }
     }
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in v.to_string().bytes() {
-        h ^= byte as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    h.bytes(board);
+    h.f(spec.pot);
+    h.f(spec.stack);
+    h.fs(&spec.oop);
+    h.fs(&spec.ip);
+    let mut streets: Vec<_> = spec.bet_tree.streets.iter().collect();
+    streets.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, st) in streets {
+        h.s(name);
+        h.fs(&st.bets);
+        h.fs(&st.raises);
+        h.bytes(&[st.bet_all_in as u8, st.geometric as u8, st.donk.is_some() as u8]);
+        h.fs(st.donk.as_deref().unwrap_or(&[]));
     }
-    Ok(h)
+    h.bytes(&spec.bet_tree.max_raises.to_le_bytes());
+    h.opt(spec.bet_tree.all_in_spr);
+    h.opt(spec.bet_tree.force_all_in_spr);
+    h.bytes(&[spec.compress as u8, spec.isomorphism as u8]);
+    for l in &spec.locks {
+        h.s(&l.path);
+        l.strategy.iter().for_each(|r| h.fs(r));
+    }
+    h.f(spec.rake_rate);
+    h.opt(spec.rake_cap);
+    h.0
 }
 
 fn default_true() -> bool {
@@ -280,10 +326,16 @@ impl Session {
         let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len(), swaps: &swap_pairs }
             .build(&board);
         let mut solver = Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root, &swaps, spec.compress)?;
-        if !(0.0..1.0).contains(&spec.rake_rate) || spec.rake_cap < 0.0 {
+        let cap = spec.rake_cap.unwrap_or(f64::INFINITY);
+        if !(0.0..1.0).contains(&spec.rake_rate) || !(cap >= 0.0) {
             return Err("rake_rate must be in [0, 1) and rake_cap >= 0".into());
         }
-        solver.set_rake(spec.rake_rate, spec.rake_cap);
+        solver.set_rake(spec.rake_rate, cap);
+        for (i, l) in spec.locks.iter().enumerate() {
+            if spec.locks[..i].iter().any(|m| m.path == l.path) {
+                return Err(format!("two locks for path {:?}", l.path));
+            }
+        }
         if !spec.locks.is_empty() {
             let mut found = vec![false; spec.locks.len()];
             let combos = [&solver.hands[0].combo[..], &solver.hands[1].combo[..]];
@@ -295,64 +347,85 @@ impl Session {
         let mut stats = TreeStats::default();
         let hands = [solver.hands[0].len(), solver.hands[1].len()];
         count(&solver.root, &mut stats, hands, if spec.compress { 2 } else { 4 });
-        let fingerprint = fingerprint(spec_json)?;
+        let fingerprint = fingerprint(&spec, &board);
         Ok(Session { spec, fingerprint, solver, stats, trace: Vec::new(), br: [0.0; 2], done: false })
     }
 
-    /// Solver state (iteration count, regrets, strategy sums) as bytes.
-    /// Resume with `load_checkpoint` on a session built from the same game.
-    pub fn checkpoint(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.stats.storage_bytes + 64);
-        out.extend_from_slice(CHECKPOINT_MAGIC);
-        out.extend_from_slice(&self.fingerprint.to_le_bytes());
-        out.extend_from_slice(&self.solver.iterations.to_le_bytes());
-        fn walk(n: &Node, out: &mut Vec<u8>) {
+    /// Write the solver state (iteration count, regrets, strategy sums)
+    /// to `w`, streaming node by node (no second copy in memory). Resume
+    /// with `read_checkpoint` on a session built from the same game.
+    pub fn write_checkpoint(&self, w: &mut impl Write) -> std::io::Result<()> {
+        w.write_all(CHECKPOINT_MAGIC)?;
+        w.write_all(&self.fingerprint.to_le_bytes())?;
+        w.write_all(&self.solver.iterations.to_le_bytes())?;
+        fn walk(n: &Node, w: &mut impl Write) -> std::io::Result<()> {
             match n {
-                Node::Terminal { .. } => {}
-                Node::Chance { children, .. } => children.iter().for_each(|(_, c)| walk(c, out)),
+                Node::Terminal { .. } => Ok(()),
+                Node::Chance { children, .. } => children.iter().try_for_each(|(_, c)| walk(c, w)),
                 Node::Decision { children, regret, strat, .. } => {
-                    regret.write_to(out);
-                    strat.write_to(out);
-                    children.iter().for_each(|c| walk(c, out));
+                    regret.write_to(w)?;
+                    strat.write_to(w)?;
+                    children.iter().try_for_each(|c| walk(c, w))
                 }
             }
         }
-        walk(&self.solver.root, &mut out);
-        out
+        walk(&self.solver.root, w)
     }
 
     /// Continue from a checkpoint: same game (spec minus run settings),
-    /// same `compress` setting. Iterations continue from the saved count.
-    pub fn load_checkpoint(&mut self, b: &[u8]) -> Result<(), String> {
-        if !b.starts_with(CHECKPOINT_MAGIC) {
+    /// same `compress` setting. Iterations continue from the saved count;
+    /// if that already meets the budget, exploitability is measured now so
+    /// the output still has a trace.
+    pub fn read_checkpoint(&mut self, r: &mut impl Read) -> Result<(), String> {
+        let short = |e: std::io::Error| format!("checkpoint is truncated or unreadable: {e}");
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic).map_err(short)?;
+        if magic != CHECKPOINT_MAGIC[..] {
             return Err("not a postflop-rs checkpoint".into());
         }
-        let mut pos = CHECKPOINT_MAGIC.len();
-        let fp = u64::from_le_bytes(b.get(pos..pos + 8).ok_or("checkpoint is truncated")?.try_into().unwrap());
-        pos += 8;
-        if fp != self.fingerprint {
+        let mut b8 = [0u8; 8];
+        r.read_exact(&mut b8).map_err(short)?;
+        if u64::from_le_bytes(b8) != self.fingerprint {
             return Err("checkpoint is from a different game (board, ranges, tree, locks, rake or storage)".into());
         }
-        let iters = u32::from_le_bytes(b.get(pos..pos + 4).ok_or("checkpoint is truncated")?.try_into().unwrap());
-        pos += 4;
-        fn walk(n: &mut Node, b: &[u8], pos: &mut usize) -> Result<(), String> {
+        let mut b4 = [0u8; 4];
+        r.read_exact(&mut b4).map_err(short)?;
+        let iters = u32::from_le_bytes(b4);
+        fn walk(n: &mut Node, r: &mut impl Read) -> std::io::Result<()> {
             match n {
                 Node::Terminal { .. } => Ok(()),
-                Node::Chance { children, .. } => children.iter_mut().try_for_each(|(_, c)| walk(c, b, pos)),
+                Node::Chance { children, .. } => children.iter_mut().try_for_each(|(_, c)| walk(c, r)),
                 Node::Decision { children, regret, strat, .. } => {
-                    regret.read_from(b, pos)?;
-                    strat.read_from(b, pos)?;
-                    children.iter_mut().try_for_each(|c| walk(c, b, pos))
+                    regret.read_from(r)?;
+                    strat.read_from(r)?;
+                    children.iter_mut().try_for_each(|c| walk(c, r))
                 }
             }
         }
-        walk(&mut self.solver.root, b, &mut pos)?;
-        if pos != b.len() {
+        walk(&mut self.solver.root, r).map_err(short)?;
+        if r.read(&mut [0u8; 1]).map_err(short)? != 0 {
             return Err("checkpoint has trailing data (different tree?)".into());
         }
         self.solver.iterations = iters;
-        self.done = iters >= self.spec.iterations;
+        if iters >= self.spec.iterations {
+            let (b, bb, pct) = self.solver.exploitability();
+            self.br = b;
+            self.trace.push(Report { iteration: iters, seconds: 0.0, bb, pct_pot: pct });
+            self.done = true;
+        }
         Ok(())
+    }
+
+    /// `write_checkpoint` into memory.
+    pub fn checkpoint(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.stats.storage_bytes + 64);
+        self.write_checkpoint(&mut out).expect("writing to memory");
+        out
+    }
+
+    /// `read_checkpoint` from memory.
+    pub fn load_checkpoint(&mut self, b: &[u8]) -> Result<(), String> {
+        self.read_checkpoint(&mut &b[..])
     }
 
     pub fn done(&self) -> bool {
