@@ -5,6 +5,10 @@ import {
   actionLabels,
   contributions,
   describeLine,
+  fmt,
+  opponentsReach,
+  toCallAt,
+  UNREACHED,
   indexTree,
   preflopGrid,
   reachAlong,
@@ -92,5 +96,31 @@ describe("line description", () => {
     expect(describeLine(["UTG:r2.5", "HJ:c", "CO:r10"])).toBe(
       "UTG opens 2.5 · HJ calls · CO squeezes 10",
     );
+  });
+});
+
+describe("review regressions", () => {
+  test("a call never resolves to a fold-out; rare pots are exported and flagged", () => {
+    const s = stateAt(tree, ["UTG:r2.5", "HJ:c", "CO:r10", "UTG:f", "HJ:c"]);
+    expect(s.kind).toBe("flop");
+    if (s.kind === "flop") expect(s.spot.rare).toBe(true);
+    for (const spot of data.spots)
+      expect(stateAt(tree, spot.path.split(" ")).kind).toBe("flop");
+  });
+
+  test("nodes the opponents never reach are detected", () => {
+    const dead = ["UTG:f", "HJ:f", "CO:r2.5", "BTN:c", "SB:r12.5", "CO:f"];
+    expect(opponentsReach(tree, dead, "BTN")).toBeLessThan(UNREACHED);
+    const live = [...folds(3), "BTN:r2.5", "SB:f"];
+    expect(opponentsReach(tree, live, "BB")).toBeGreaterThan(0.01);
+  });
+
+  test("sizes keep two decimals and to-call is shared", () => {
+    expect(fmt(17.25)).toBe("17.25");
+    expect(fmt(20.7)).toBe("20.7");
+    expect(fmt(100)).toBe("100");
+    expect(fmt(2.5)).toBe("2.5");
+    const root = stateAt(tree, []);
+    if (root.kind === "decision") expect(toCallAt(tree, [], root.node)).toBe(0);
   });
 });

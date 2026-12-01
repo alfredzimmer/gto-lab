@@ -210,7 +210,12 @@ export default function RangeGrid({
 }: RangeGridProps) {
   const colorOf = (a: string) => colors?.[a] ?? ACTION_COLORS[a];
   const nameOf = (a: string) => names?.[a] ?? ACTION_NAMES[a] ?? a;
-  const [focus, setFocus] = useState<RangeCell | null>(null);
+  // Keep only the label: cells are rebuilt whenever the node changes, so a
+  // stored cell object would show the previous node's probabilities.
+  const [focusLabel, setFocusLabel] = useState<string | null>(null);
+  const focus = focusLabel
+    ? (grid.cells.find((c) => c.label === focusLabel) ?? null)
+    : null;
   // Cells arrive in row-major order (13 x 13, A -> 2 on both axes).
   const detail = focus ?? grid.cells.find((c) => c.label === "AA") ?? null;
 
@@ -220,15 +225,15 @@ export default function RangeGrid({
         <div
           className="grid gap-[2px] select-none"
           style={{ gridTemplateColumns: "repeat(13, minmax(0, 1fr))" }}
-          onMouseLeave={() => setFocus(null)}
+          onMouseLeave={() => setFocusLabel(null)}
         >
           {grid.cells.map((cell) => (
             <button
               key={cell.label}
               type="button"
-              onMouseEnter={() => setFocus(cell)}
-              onFocus={() => setFocus(cell)}
-              onClick={() => setFocus(cell)}
+              onMouseEnter={() => setFocusLabel(cell.label)}
+              onFocus={() => setFocusLabel(cell.label)}
+              onClick={() => setFocusLabel(cell.label)}
               className="relative aspect-square rounded-[3px] overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-blue-500 cursor-crosshair"
               style={{ containerType: "inline-size" }}
               aria-label={cell.label}
