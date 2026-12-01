@@ -83,7 +83,20 @@ both are committed, so the web build doesn't need Rust.
 ```bash
 .venv/bin/python scripts/build_postflop_library.py --spots BTN-r2.5_BB-c \
     --flops Kh7d2c Ah9s4d --iters 150   # ~8 min per flop on a 10-core laptop
+.venv/bin/python scripts/build_postflop_library.py --spots BTN-r2.5_BB-c \
+    --subset 95 --iters 150             # the 95-flop representative subset (~13 h)
 ```
+
+- **Representative subset:** `scripts/flop_subset.py` builds `public/data/postflop/flops.json`.
+  It lists all 1,755 suit-canonical flops with their frequencies and texture features, plus a
+  95-flop subset chosen by frequency-weighted k-medoids over those features.
+- **Any flop in the app:**
+  - a flop that is a suit relabelling of a solved one is shown exactly, in the user's suits;
+  - any other flop shows the nearest solved texture, labelled as an approximation.
+- **Many machines:** split one batch with `--shard i/N`. Run `--shard 0/N` … `--shard N-1/N`
+  on N machines, then copy every `public/data/postflop/<spot>/` back to one place. The index
+  rebuilds itself on the next run. Each machine needs about 12 GB RAM, 10+ cores and Rust
+  (`cargo build --release --manifest-path postflop-rs/Cargo.toml`).
 
 ### Solve 6-max preflop and export spots
 

@@ -17,7 +17,12 @@ self.onmessage = async (e: MessageEvent<{ id: number; spec: unknown }>) => {
   const { id, spec } = e.data;
   try {
     // Absolute URL: bundler-rewritten relative URLs don't resolve in a worker.
-    ready ??= init({ module_or_path: new URL("/wasm/postflop_rs_bg.wasm", self.location.origin) });
+    ready ??= init({
+      module_or_path: new URL(
+        "/wasm/postflop_rs_bg.wasm",
+        self.location.origin,
+      ),
+    });
     await ready;
     const solver = new WasmSolver(JSON.stringify(spec));
     while (!solver.done()) {

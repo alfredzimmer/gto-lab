@@ -492,9 +492,12 @@ const PICK_SUITS = ["s", "h", "d", "c"];
 /** 4×13 card picker; cards in `dead` are disabled. */
 export function CardPicker({
   dead,
+  selected,
   onPick,
 }: {
   dead: Set<string>;
+  /** cards picked so far (multi-card picks, e.g. a flop) */
+  selected?: Set<string>;
   onPick: (card: string) => void;
 }) {
   return (
@@ -513,7 +516,8 @@ export function CardPicker({
               disabled={off}
               onClick={() => onPick(card)}
               aria-label={`Deal ${card}`}
-              className="rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-20 disabled:pointer-events-none hover:brightness-125"
+              aria-pressed={selected ? selected.has(card) : undefined}
+              className={`rounded-chip outline-none ${selected?.has(card) ? "ring-2 ring-accent" : ""} focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-20 disabled:pointer-events-none hover:brightness-125`}
             >
               <CardChip card={card} size="sm" />
             </button>
