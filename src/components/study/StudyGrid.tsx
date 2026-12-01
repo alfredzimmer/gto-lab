@@ -90,10 +90,11 @@ export default function StudyGrid({
 
   return (
     <div className="flex flex-col lg:flex-row gap-4">
-      {/* Sized so the whole grid fits in the viewport next to the panel. */}
+      {/* From lg up (grid beside the panel) the grid is sized to fit the
+          viewport height, never below 360px; stacked layouts use the full width. */}
       <div
-        className="flex-1 min-w-0"
-        style={{ maxWidth: `min(100%, calc(100vh - ${reserve}px))` }}
+        className="flex-1 min-w-0 lg:max-w-[max(360px,min(100%,calc(100vh-var(--grid-reserve))))]"
+        style={{ "--grid-reserve": `${reserve}px` } as React.CSSProperties}
       >
         <div
           className="grid gap-[2px] select-none"

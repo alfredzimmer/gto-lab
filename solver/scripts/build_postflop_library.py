@@ -52,8 +52,6 @@ def write_index():
 
 
 def solve(spot: dict, flop: str, iters: int, tree: dict) -> dict:
-    board = parse_board(flop)
-    flop = "".join(card_str(c) for c in board)  # canonical spelling
     ranges = (
         to_combos(np.array(spot["ranges"]["oop"])),
         to_combos(np.array(spot["ranges"]["ip"])),

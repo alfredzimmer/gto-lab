@@ -30,19 +30,6 @@ interface PnlChartProps {
   pnlBB: number;
 }
 
-/** prefers-color-scheme, tracked live so the chart repaints on theme change. */
-function useIsDark(): boolean {
-  const [dark, setDark] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    setDark(mq.matches);
-    const onChange = (e: MediaQueryListEvent) => setDark(e.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
-  return dark;
-}
-
 const fmt = (n: number) =>
   `${n > 0 ? "+" : ""}${Number.isInteger(n) ? n : n.toFixed(1)}`;
 
@@ -74,7 +61,8 @@ function ChartTooltip({ active, payload, dark }: ChartTooltipProps) {
 }
 
 export default function PnlChart({ results, pnlBB }: PnlChartProps) {
-  const dark = useIsDark();
+  // The app is dark-only (html.dark; docs/design/01-grill-summary.md).
+  const dark = true;
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 

@@ -18,6 +18,7 @@ import {
   type PostflopIndexEntry,
   actionInfo,
   boardCards,
+  describeBetTree,
   fmt,
   loadIndex,
   loadSolution,
@@ -27,25 +28,6 @@ import {
   streetContrib,
 } from "@/lib/gto/postflop";
 
-function takenText(t: string): string {
-  if (t === "x") return "Check";
-  if (t === "c") return "Call";
-  if (t === "f") return "Fold";
-  const amt = fmt(Number(t.slice(1)));
-  return t[0] === "a"
-    ? `All-in ${amt}`
-    : t[0] === "r"
-      ? `Raise ${amt}`
-      : `Bet ${amt}`;
-}
-
-function takenColor(t: string): string {
-  if (t === "x" || t === "c") return "var(--gto-call)";
-  if (t === "f") return "var(--gto-fold)";
-  if (t[0] === "a") return "var(--gto-allin)";
-  return t[0] === "r" ? "var(--gto-raise-over)" : "var(--gto-raise-pot)";
-}
-
 export default function PostflopExplorer() {
   const params = useSearchParams();
   const [index, setIndex] = useState<PostflopIndexEntry[] | null>(null);
@@ -54,27 +36,42 @@ export default function PostflopExplorer() {
   const [sol, setSol] = useState<IndexedSolution | null>(null);
   const [tokens, setTokens] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [indexError, setIndexError] = useState(false);
+  // The "no solved flops for that spot" warning is about the link the user
+  // arrived from; it goes away once they pick a spot themselves.
+  const [pickedSpot, setPickedSpot] = useState(false);
 
   useEffect(() => {
-    loadIndex().then((entries) => {
-      setIndex(entries);
-      const wanted = params.get("spot");
-      const first = entries.find((e) => e.spot === wanted) ?? entries[0];
-      if (first) {
-        setSpot(first.spot);
-        setFlop(first.flop);
-      }
-    });
+    loadIndex()
+      .then((entries) => {
+        setIndex(entries);
+        const wanted = params.get("spot");
+        const first = entries.find((e) => e.spot === wanted) ?? entries[0];
+        if (first) {
+          setSpot(first.spot);
+          setFlop(first.flop);
+        }
+      })
+      .catch(() => setIndexError(true));
   }, [params]);
 
   useEffect(() => {
     if (!spot || !flop) return;
+    // Ignore a response for a flop the user has already moved away from.
+    let stale = false;
     setSol(null);
     setTokens([]);
     setError(null);
     loadSolution(spot, flop)
-      .then(setSol)
-      .catch((e) => setError(String(e)));
+      .then((s) => {
+        if (!stale) setSol(s);
+      })
+      .catch((e) => {
+        if (!stale) setError(String(e));
+      });
+    return () => {
+      stale = true;
+    };
   }, [spot, flop]);
 
   const spots = useMemo(() => {
@@ -108,8 +105,17 @@ export default function PostflopExplorer() {
 
   const wantedSpot = params.get("spot");
   const wantedMissing =
-    index !== null && !!wantedSpot && !index.some((e) => e.spot === wantedSpot);
+    !pickedSpot &&
+    index !== null &&
+    !!wantedSpot &&
+    !index.some((e) => e.spot === wantedSpot);
 
+  if (indexError)
+    return (
+      <CenteredMessage>
+        Couldn&apos;t load the flop library. Check your connection and reload.
+      </CenteredMessage>
+    );
   if (index === null)
     return <CenteredMessage>Loading flop library…</CenteredMessage>;
   if (index.length === 0)
@@ -129,12 +135,17 @@ export default function PostflopExplorer() {
   const cards: StripCard[] = [];
   if (sol) {
     cards.push({ title: "Flop", board: boardCards(sol.sol.flop) });
+    // Same text and colour as the option the user clicked at that node.
     tokens.forEach((t, i) => {
-      const n = sol.nodes.get(tokens.slice(0, i).join(" "));
+      const prefix = tokens.slice(0, i);
+      const n = sol.nodes.get(prefix.join(" "));
+      const a = n
+        ? actionInfo(sol, prefix, n).find((x) => x.token === t)
+        : undefined;
       cards.push({
         title: n ? pos[n.player] : "?",
-        taken: takenText(t),
-        takenColor: takenColor(t),
+        taken: a ? a.label.replace(/\s*\(.*\)$/, "") : t,
+        takenColor: a?.color,
       });
     });
   }
@@ -151,6 +162,7 @@ export default function PostflopExplorer() {
             <select
               value={spot ?? ""}
               onChange={(e) => {
+                setPickedSpot(true);
                 setSpot(e.target.value);
                 setFlop(
                   index.find((x) => x.spot === e.target.value)?.flop ?? null,
@@ -184,9 +196,9 @@ export default function PostflopExplorer() {
       footnote={
         <>
           Ranges come from the 6-max preflop solution. Each flop is solved by
-          tabular CFR; accuracy is its exact exploitability. Bet tree: flop 33%
-          / 75%, turn 66%, river 75%, one raise per street (3× or all-in). Hover
-          a hand to see every combo — suits matter postflop.
+          tabular CFR; accuracy is its exact exploitability.
+          {sol && ` Bet tree: ${describeBetTree(sol.sol.bet_tree)}.`} Hover a
+          hand to see every combo — suits matter postflop.
         </>
       }
     >
@@ -247,7 +259,7 @@ export default function PostflopExplorer() {
               : []
           }
           onPick={pick}
-          onRewind={(i) => setTokens((t) => t.slice(0, Math.max(i - 1, 0)))}
+          onRewind={(i) => setTokens((t) => t.slice(0, i - 1))}
         />
       )}
 
