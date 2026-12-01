@@ -247,6 +247,9 @@ export interface GridCombo {
   cards: string;
   probs: number[];
   weight: number;
+  /** expected pot share (bb) and equity, when the solve has node details */
+  ev?: number;
+  equity?: number;
 }
 
 export interface GridCell {
@@ -255,6 +258,9 @@ export interface GridCell {
   weight: number;
   probs: number[] | null;
   combos: GridCombo[];
+  /** reach-weighted class EV (bb pot share) and equity, when available */
+  ev?: number;
+  equity?: number;
 }
 
 export function RangeGrid({
@@ -504,6 +510,18 @@ export function HandDetail({
               : "not in range"}
           </span>
         </div>
+        {cell.probs && cell.ev !== undefined && cell.equity !== undefined && (
+          <div className="mt-1 flex gap-4 font-mono text-[11px] tabular-nums text-ink-2">
+            <span>
+              <span className="text-ink-3">EV </span>
+              {cell.ev.toFixed(2)} bb
+            </span>
+            <span>
+              <span className="text-ink-3">Equity </span>
+              {(cell.equity * 100).toFixed(1)}%
+            </span>
+          </div>
+        )}
         {cell.probs && (
           <>
             <div className="mt-2">
@@ -527,29 +545,60 @@ export function HandDetail({
         )}
       </div>
       {cell.combos.length > 0 && (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <div className="grid grid-cols-[64px_1fr_52px] px-3 h-7 items-center sticky top-0 bg-surface-1 border-b border-line">
-            <Label>Combo</Label>
-            <Label>Mix</Label>
-            <Label className="text-right">Weight</Label>
-          </div>
-          {cell.combos.map((c) => (
-            <div
-              key={c.cards}
-              className={`grid grid-cols-[64px_1fr_52px] gap-2 px-3 h-7 items-center ${c.weight < 0.005 ? "opacity-40" : ""}`}
-            >
-              <span className="flex gap-0.5">
-                <CardChip card={c.cards.slice(0, 2)} size="sm" />
-                <CardChip card={c.cards.slice(2, 4)} size="sm" />
-              </span>
-              <MixBar probs={c.probs} actions={actions} />
-              <span className="text-right font-mono text-[11px] tabular-nums text-ink-2">
-                {(c.weight * 100).toFixed(0)}%
-              </span>
-            </div>
-          ))}
-        </div>
+        <ComboTable combos={cell.combos} actions={actions} />
       )}
+    </div>
+  );
+}
+
+/** Per-combo rows; EV and equity columns appear when the solve has them. */
+function ComboTable({
+  combos,
+  actions,
+}: {
+  combos: GridCombo[];
+  actions: GridAction[];
+}) {
+  const details = combos.some((c) => c.ev !== undefined);
+  const cols = details
+    ? "grid-cols-[64px_1fr_52px_44px_44px]"
+    : "grid-cols-[64px_1fr_52px]";
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto">
+      <div
+        className={`grid ${cols} gap-2 px-3 h-7 items-center sticky top-0 bg-surface-1 border-b border-line`}
+      >
+        <Label>Combo</Label>
+        <Label>Mix</Label>
+        <Label className="text-right">Weight</Label>
+        {details && <Label className="text-right">EV</Label>}
+        {details && <Label className="text-right">Eq</Label>}
+      </div>
+      {combos.map((c) => (
+        <div
+          key={c.cards}
+          className={`grid ${cols} gap-2 px-3 h-7 items-center ${c.weight < 0.005 ? "opacity-40" : ""}`}
+        >
+          <span className="flex gap-0.5">
+            <CardChip card={c.cards.slice(0, 2)} size="sm" />
+            <CardChip card={c.cards.slice(2, 4)} size="sm" />
+          </span>
+          <MixBar probs={c.probs} actions={actions} />
+          <span className="text-right font-mono text-[11px] tabular-nums text-ink-2">
+            {(c.weight * 100).toFixed(0)}%
+          </span>
+          {details && (
+            <span className="text-right font-mono text-[11px] tabular-nums text-ink-2">
+              {c.ev !== undefined ? c.ev.toFixed(1) : "–"}
+            </span>
+          )}
+          {details && (
+            <span className="text-right font-mono text-[11px] tabular-nums text-ink-2">
+              {c.equity !== undefined ? `${(c.equity * 100).toFixed(0)}%` : "–"}
+            </span>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
