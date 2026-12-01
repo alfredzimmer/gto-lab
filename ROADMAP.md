@@ -25,8 +25,8 @@ added complexity without helping users study.
 | Phase | What | Estimate | Status |
 |---|---|---|---|
 | 0 | Remove MCP server, `/agents` page, rate limiting | ½ day | done |
-| 1 | Freeze a small bet tree as config | 1–2 days | not started |
-| 2 | Tabular postflop subgame solver (DCFR + exact BR) | 1–2 weeks | not started |
+| 1 | Freeze a small bet tree as config | 1–2 days | done (`solver/poker_solver/postflop/bet_tree.json`) |
+| 2 | Tabular postflop subgame solver (DCFR + exact BR) | 1–2 weeks | river + turn done in numpy; flop needs Rust (see below) |
 | 3 | 6-max preflop solve per position | 1–2 weeks | not started |
 | 4 | Precomputed spot library | 1 week + compute | not started |
 | 5 | Spot picker in trainer / range explorer | 1 week | not started |
@@ -73,6 +73,29 @@ dependencies, the nav link and the README section.
 - **If numpy is too slow:** port the inner loop to Rust.
 - **Licence:** don't vendor the AGPL `postflop-solver`, because this repo is
   MIT.
+
+### Phase 2 status (2026-11-30)
+
+Reference implementation in numpy: `solver/poker_solver/postflop/`,
+tests in `solver/tests/test_postflop.py`, CLI `solver/scripts/solve_spot.py`.
+
+Validation:
+- Card-removal terminal maths matches a brute-force O(H²) sum.
+- A polarized river toy converges to its closed-form equilibrium (bluff 1/3
+  of the betting range, call 1/2, OOP EV +2.5 bb).
+
+Measured with narrow test ranges (~150 combos per player):
+
+| Spot | Tree (decision nodes) | Result |
+|---|---|---|
+| River | 12 | 0.010% pot after 500 iterations, 0.4 s |
+| Turn | 1,738 | 0.117% pot after 200 iterations, 27 s |
+| Flop (tree only) | 1,196,014 | ~690× the turn; ~90 s/iteration and ~46 GB with full ranges in numpy |
+
+Conclusion: river and turn meet the targets already. The flop does not and
+cannot in numpy. Next step: port the same algorithm to Rust (float32,
+suit isomorphism for chance nodes, multithreaded over chance children),
+using the numpy version and its tests as the reference.
 
 ## Phase 3: 6-max preflop
 
