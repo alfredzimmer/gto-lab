@@ -283,6 +283,7 @@ export function RangeGrid({
           type="button"
           onMouseEnter={() => onHover(cell.label)}
           onFocus={() => onHover(cell.label)}
+          onBlur={() => onHover(null)}
           onClick={() => onPin(cell.label)}
           aria-label={cell.label}
           aria-pressed={pinned === cell.label}

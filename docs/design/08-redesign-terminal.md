@@ -42,7 +42,7 @@ the landing page and its app preview were studied.
 | Type | Mono uppercase micro-labels (`Label`); tabular mono numbers; bracketed secondary controls. | papertrade |
 | Strategy | An order-book-style table: action, freq, combos, with a depth bar showing frequency. | Hyperliquid |
 | Flow | **One line from preflop to the flop.** Preflop actions, then a "Deal the flop" slot listing the solved boards, then flop actions, all in one strip. Any card rewinds the line to that point. While dealing, the grid shows each player's range to the flop (BB / BTN toggle). | GTO Wizard |
-| Routes | `/preflop` and `/postflop` redirect to `/study`. Nav: Study · Practice · Play, with `[ HU model ]` on the right. | IA (03) |
+| Routes | `/preflop` and `/postflop` redirect to `/study`. Nav: Study, with `[ HU model ]` on the right. Practice and Play were removed: their old layouts didn't fit the product. | IA (03), user feedback |
 | Phones | Not designed this round (user request). The layout assumes a desktop viewport. | — |
 
 ## Review (Chrome, 1468×812)

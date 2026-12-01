@@ -9,6 +9,7 @@
  */
 
 import { fmt } from "./format";
+import { IN_RANGE } from "./preflop";
 import { handClasses } from "./ranges";
 
 export interface PostflopIndexEntry {
@@ -83,9 +84,12 @@ export interface IndexedSolution {
 
 const BASE = "/data/postflop";
 
+/** The solved-flop index. A missing index (404) means "nothing solved yet";
+ * any other failure throws so the page can show a real error. */
 export async function loadIndex(): Promise<PostflopIndexEntry[]> {
   const res = await fetch(`${BASE}/index.json`);
-  if (!res.ok) return [];
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`flop index: HTTP ${res.status}`);
   return (await res.json()) as PostflopIndexEntry[];
 }
 
@@ -311,7 +315,11 @@ export function postflopGrid(
     cells: sums.map((c, i) => ({
       label: CLASS_LABELS[i],
       weight: avail[i] > 0 ? c.w / avail[i] : 0,
-      probs: c.w >= 0.005 ? c.p.map((v) => v / c.w) : null,
+      // Same rule as preflop: in range when the class's share is >= 0.5%.
+      probs:
+        avail[i] > 0 && c.w / avail[i] >= IN_RANGE
+          ? c.p.map((v) => v / c.w)
+          : null,
       combos: c.combos.sort((a, b) => b.weight - a.weight),
     })),
     aggregate: aggregate.map((v) => (total > 0 ? v / total : 0)),
