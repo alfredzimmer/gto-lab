@@ -7,10 +7,10 @@
 //! swapped hand after `c'`. With symmetric ranges, symmetric hands receive
 //! the same updates, so this matches solving every card up to f32 rounding.
 //!
-//! The gain depends on the board: a monotone flop shares 26 of 49 turn cards,
-//! a two-tone flop 13; a rainbow flop shares none at the turn but can at the
-//! river when the turn pairs a suit. Paired boards also allow swaps between
-//! the two paired suits.
+//! Only swaps that fix the *starting* board qualify (the betting before a
+//! chance node is symmetric only under those). So a monotone flop shares 26
+//! of 49 turn cards, a two-tone flop 13 (and more rivers), and a rainbow flop
+//! shares nothing unless it is paired (the paired suits can swap).
 
 use crate::cards::combos;
 
@@ -54,21 +54,20 @@ pub fn combo_perm(sw: [u8; 2]) -> Vec<u16> {
         .collect()
 }
 
-/// Suit swaps under which both 1326-weight ranges are invariant, within a
-/// relative tolerance (ranges carried over from a previous street's solve
-/// are symmetric only up to rounding).
-pub fn range_swaps(ranges: [&[f64]; 2]) -> Vec<[u8; 2]> {
-    const REL_TOL: f64 = 1e-4;
+/// Suit swaps that fix `board` and under which both 1326-weight ranges are
+/// exactly invariant, with their combo permutations. Exact equality keeps
+/// the shortcut exact: a range that is only nearly symmetric (e.g. carried
+/// over from a previous street) is solved card by card instead.
+pub fn range_swaps(ranges: [&[f64]; 2], board: &[u8]) -> Vec<([u8; 2], Vec<u16>)> {
     let mut out = Vec::new();
     for a in 0..4u8 {
         for b in (a + 1)..4u8 {
+            if !fixes_board([a, b], board) {
+                continue;
+            }
             let perm = combo_perm([a, b]);
-            let ok = ranges.iter().all(|w| {
-                let max = w.iter().cloned().fold(0.0, f64::max);
-                w.iter().enumerate().all(|(i, &x)| (x - w[perm[i] as usize]).abs() <= REL_TOL * max)
-            });
-            if ok {
-                out.push([a, b]);
+            if ranges.iter().all(|w| w.iter().enumerate().all(|(i, &x)| x == w[perm[i] as usize])) {
+                out.push(([a, b], perm));
             }
         }
     }
@@ -93,11 +92,14 @@ mod tests {
     }
 
     #[test]
-    fn symmetric_ranges_allow_every_swap() {
+    fn symmetric_ranges_allow_board_fixing_swaps() {
         let w = vec![1.0; 1326];
-        assert_eq!(range_swaps([&w, &w]).len(), 6);
+        // 7h only: c, d, s are interchangeable -> 3 swaps.
+        assert_eq!(range_swaps([&w, &w], &parse_board("7h6h5h").unwrap()).len(), 3);
+        assert_eq!(range_swaps([&w, &w], &parse_board("Kh7d2c").unwrap()).len(), 0);
         let mut v = w.clone();
-        v[0] = 0.5; // 2c3c only
-        assert!(range_swaps([&w, &v]).iter().all(|sw| !sw.contains(&0)));
+        v[0] = 0.5; // 2c3c only, so no swap involving clubs survives
+        let sw = range_swaps([&w, &v], &parse_board("7h6h5h").unwrap());
+        assert!(sw.iter().all(|(s, _)| !s.contains(&0)) && sw.len() == 1);
     }
 }
