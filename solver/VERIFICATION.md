@@ -10,11 +10,15 @@ file when a solver changes or a new model is shipped.
 cd solver
 cargo build --release --manifest-path postflop-rs/Cargo.toml   # native solver
 .venv/bin/python -m pytest -v          # all solver tests (native ones need the build)
-pnpm test && pnpm run check:onnx      # from the repo root: app + ONNX runtime check
 .venv/bin/python scripts/solve_spot.py ...      # postflop convergence trace
 .venv/bin/python scripts/solve_preflop.py ...   # preflop NashConv trace
-.venv/bin/python scripts/lbr_eval.py <ckpt> --hands 2000 --runouts 200 --seed {0..4}
 .venv/bin/python scripts/flush_probe.py
+# Multi-seed LBR (v4 table: 2000 hands; v5 headline: 1000 hands)
+for s in 0 1 2 3 4; do
+  .venv/bin/python scripts/lbr_eval.py <ckpt> --hands 2000 --runouts 200 --seed $s
+done
+cd ..
+pnpm test && pnpm run check:onnx      # app + ONNX runtime check
 ```
 
 Test status (2026-11-30): `solver/tests/` 56 passed (including 6 native parity
@@ -71,7 +75,7 @@ Comparison on Kh9d5c2s with BB 583 combos vs BTN 460 combos, pot 6, stack 97
 | Spot | Result |
 |---|---|
 | River, ~150 combos each (numpy) | 0.010% pot after 500 iterations, 0.4 s |
-| Turn, ~150 combos each (numpy) | 0.12% pot after 200 iterations, 27 s |
+| Turn, ~150 combos each (numpy, paper DCFR schedule, before the switch) | 0.12% pot after 200 iterations, 27 s |
 | Flop Kh9d5c, BB 583 vs BTN 460 combos, pot 6, stack 97 (native, 10 threads, Apple Silicon) | 3.55% pot @100, 1.97% @150 iterations (paper schedule: 4.12%, 2.28%); 5.5–7 s/iteration; peak RSS 11.5–14.7 GB |
 
 The flop runs overlapped with other jobs, so the time and memory ranges are
@@ -150,6 +154,12 @@ The v5 game adds a 2×-pot overbet to v4's sizes. Selected by 5-seed,
 LBR is a lower bound with a limited exploiter, so a negative score means it
 finds no leak. It does not mean the model is unexploitable.
 
+**The v5 and v4 LBR numbers can't be compared.** v4's figures came from an
+exploiter with no overbet, while v5's exploiter can overbet. The hand counts
+also differ (1000 vs 2000 per seed). LBR noise is large: the seed-to-seed
+spread is about ±1 bb/hand at 2000 hands. Only compare checkpoints that were
+measured with the same exploiter and seeds, ideally on the same dealt hands.
+
 ### Why the project moved to tabular solving
 
 The full v4 run (400 iterations, about 3 h) showed that **exploitability
@@ -227,6 +237,13 @@ fixed board, using the real `evaluate7`. Tabular CFR reaches exploitability
 
 - **Shipped model:** exact best response is out of reach for the full
   4-street game. LBR is the only signal, and it is a lower bound.
+- **LBR calibration:** `test_lbr.py` checks LBR only against a uniform-random
+  policy, never against an exact value. Calibrating it on micro Hold'em would
+  first need LBR made generic: `LBRPolicy`/`RangeTracker` are tied to
+  `HoldemGame`'s state.
+- **Micro Hold'em coverage:** it checks the CFR and best-response code on
+  Hold'em's real showdown logic, but with a fixed board and 10bb stacks. It
+  does not cover the 100bb, 4-street dynamics.
 - **Postflop:** flop solves take too long for a spot library (see Speed).
 - **Preflop:** the realization factors are placeholders, folded players'
   blockers are ignored, and limps, overcalls and cold 4-bets are not
