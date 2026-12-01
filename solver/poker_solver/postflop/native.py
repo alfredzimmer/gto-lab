@@ -1,0 +1,74 @@
+"""Python front end for the native solver in `solver/postflop-rs`.
+
+Build it once with `cargo build --release` in that directory. The native
+solver runs the same algorithm as `PostflopSolver` (see
+tests/test_postflop_native.py for the parity check) and is what makes
+flop-sized trees practical.
+"""
+
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+from poker_solver.postflop.tree import DEFAULT_TREE
+
+CRATE = Path(__file__).resolve().parents[2] / "postflop-rs"
+BINARY = CRATE / "target" / "release" / "postflop-rs"
+
+
+def available() -> bool:
+    return BINARY.exists()
+
+
+def _check_fresh():
+    """Refuse to run a binary older than its sources (forgot to rebuild)."""
+    built = BINARY.stat().st_mtime
+    sources = [CRATE / "Cargo.toml", *(CRATE / "src").rglob("*.rs")]
+    stale = [str(f.relative_to(CRATE)) for f in sources if f.stat().st_mtime > built]
+    if stale:
+        raise RuntimeError(
+            f"native solver is older than {', '.join(stale)}; run: cd {CRATE} && cargo build --release"
+        )
+
+
+def solve(
+    board: str,
+    ranges: tuple[np.ndarray, np.ndarray],
+    pot: float,
+    stack: float,
+    iterations: int,
+    bet_tree: dict | None = None,
+    report_every: int = 25,
+    target_pct_pot: float | None = None,
+    verbose: bool = False,
+) -> dict:
+    """Solve a spot natively. Returns the parsed output JSON: exploitability
+    trace, EVs, hand lists and starting-street strategies."""
+    if not available():
+        raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
+    _check_fresh()
+    spec = {
+        "board": board,
+        "pot": pot,
+        "stack": stack,
+        "oop": [float(x) for x in ranges[0]],
+        "ip": [float(x) for x in ranges[1]],
+        "bet_tree": bet_tree or json.loads(DEFAULT_TREE.read_text()),
+        "iterations": iterations,
+        "report_every": report_every,
+        "target_pct_pot": target_pct_pot,
+    }
+    with tempfile.TemporaryDirectory() as d:
+        spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"
+        spec_path.write_text(json.dumps(spec))
+        proc = subprocess.run(
+            [str(BINARY), str(spec_path), str(out_path)], stderr=subprocess.PIPE, text=True
+        )
+        if verbose:
+            print(proc.stderr, end="")
+        if proc.returncode != 0:
+            raise RuntimeError(f"postflop-rs failed: {proc.stderr.strip()}")
+        return json.loads(out_path.read_text())

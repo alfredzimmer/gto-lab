@@ -13,6 +13,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r solver/requirements.txt
+      # Native postflop solver, so the Rust/Python parity tests run in CI
+      # (they are skipped when the binary is missing).
+      - run: cargo build --release --manifest-path solver/postflop-rs/Cargo.toml
       - run: cd solver && python -m pytest -v
 
   frontend:

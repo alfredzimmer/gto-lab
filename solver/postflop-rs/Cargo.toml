@@ -1,0 +1,18 @@
+[package]
+name = "postflop-rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Native range-vs-range DCFR postflop solver (port of poker_solver/postflop)"
+license = "MIT"
+
+[dependencies]
+mimalloc = { version = "0.1", default-features = false }
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
