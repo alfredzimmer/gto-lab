@@ -596,3 +596,141 @@ impl Solver {
         (br, e, 100.0 * e / self.pot)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Session;
+    use crate::cards::parse_board;
+
+    /// Deterministic pseudo-random weights in [0, 1), with some zeros.
+    fn weights(seed: u64, n: usize) -> Vec<f64> {
+        let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let u = (x >> 40) as f64 / (1u64 << 24) as f64;
+                if u < 0.3 { 0.0 } else { u }
+            })
+            .collect()
+    }
+
+    fn session(board: &str, oop: &[f64], ip: &[f64], extra: &str) -> Session {
+        let spec = format!(
+            r#"{{"board":"{board}","pot":10,"stack":45,"oop":{:?},"ip":{:?},
+            "bet_tree":{{"streets":{{"flop":{{"bets":[0.5],"raises":[]}},"turn":{{"bets":[0.5],"raises":[]}},
+            "river":{{"bets":[0.5],"raises":[2.5],"bet_all_in":true}}}},"max_raises":1}},
+            "iterations":1000,"report_every":20{extra}}}"#,
+            oop, ip
+        );
+        Session::new(&spec).unwrap()
+    }
+
+    /// O(H^2) reference for one showdown: win W - R, lose -W, tie -R/2,
+    /// against every opponent hand that shares no card.
+    fn naive_showdown(s: &Solver, board: &[u8], p: usize, r_opp: &[f32], w: f64, rake: f64) -> Vec<f64> {
+        let (mine, opp) = (&s.hands[p], &s.hands[1 - p]);
+        let st = |c1: u8, c2: u8| strength(&[c1, c2, board[0], board[1], board[2], board[3], board[4]]);
+        (0..mine.len())
+            .map(|i| {
+                let si = st(mine.c1[i], mine.c2[i]);
+                (0..opp.len())
+                    .filter(|&j| mine.mask[i] & opp.mask[j] == 0)
+                    .map(|j| {
+                        let sj = st(opp.c1[j], opp.c2[j]);
+                        let pay = if si > sj { w - rake } else if si < sj { -w } else { -rake / 2.0 };
+                        pay * r_opp[j] as f64
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn showdown_and_fold_match_brute_force() {
+        let board = parse_board("Kh9d5c2sJh").unwrap();
+        for (seed, rake) in [(1u64, 0.0), (2, 0.05), (3, 0.2)] {
+            let (w0, w1) = (weights(seed, 1326), weights(seed + 100, 1326));
+            let mut ses = session("Kh9d5c2sJh", &w0, &w1, "");
+            ses.solver.set_rake(rake, 3.0);
+            let s = &ses.solver;
+            for p in 0..2 {
+                let r_opp: Vec<f32> = weights(seed + 7 + p as u64, s.hands[1 - p].len()).iter().map(|&x| x as f32).collect();
+                let inv = [6.0, 6.0];
+                let r = s.rake(&inv);
+                let got = s.terminal(true, 0, &inv, 0, p, &r_opp);
+                let want = naive_showdown(s, &board, p, &r_opp, 5.0 + 6.0, r);
+                for (g, w) in got.iter().zip(&want) {
+                    assert!((*g as f64 - w).abs() < 1e-3 * (1.0 + w.abs()), "showdown p{p} rake {rake}: {g} vs {w}");
+                }
+                // Fold: opponent folded after putting in 2 (bettor had 6).
+                let inv = [if p == 0 { 6.0 } else { 2.0 }, if p == 0 { 2.0 } else { 6.0 }];
+                let got = s.terminal(false, 1 - p, &inv, 0, p, &r_opp);
+                let pay = 5.0 + 2.0 - s.rake(&inv);
+                let (mine, opp) = (&s.hands[p], &s.hands[1 - p]);
+                for i in 0..mine.len() {
+                    let want: f64 = (0..opp.len()).filter(|&j| mine.mask[i] & opp.mask[j] == 0).map(|j| pay * r_opp[j] as f64).sum();
+                    assert!((got[i] as f64 - want).abs() < 1e-3 * (1.0 + want.abs()), "fold p{p}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn regret_matching_and_discounts() {
+        // 2 actions x 3 hands: positive part normalized; all-negative -> uniform.
+        let s = regret_match(&[1.0, -1.0, 0.0, 3.0, -2.0, 0.0], 2, 3);
+        assert_eq!(s, vec![0.25, 0.5, 0.5, 0.75, 0.5, 0.5]);
+        let d1 = Discount::at(1);
+        assert_eq!((d1.pos, d1.neg, d1.strat), (0.0, 0.5, 0.0));
+        // Strategy sums restart at t = 4^k.
+        assert_eq!(Discount::at(4).strat, 0.0);
+        assert_eq!(Discount::at(16).strat, 0.0);
+        assert!(Discount::at(10).strat > 0.0 && Discount::at(10).strat < 1.0);
+        let d = Discount::at(100);
+        assert!(d.pos > 0.99 && d.pos < 1.0);
+    }
+
+    #[test]
+    fn isomorphism_matches_solving_every_card() {
+        let w = vec![1.0; 1326]; // symmetric ranges: every suit swap qualifies
+        let mut on = session("Kh9h5c2c", &w, &w, "");
+        let mut off = session("Kh9h5c2c", &w, &w, r#","isomorphism":false"#);
+        assert!(on.stats.decision < off.stats.decision);
+        on.step(5);
+        off.step(5);
+        let (a, b) = (on.solver.ev(), off.solver.ev());
+        assert!((a[0] - b[0]).abs() < 1e-4, "{a:?} vs {b:?}");
+    }
+
+    #[test]
+    fn checkpoint_round_trip() {
+        let (w0, w1) = (weights(5, 1326), weights(6, 1326));
+        for extra in ["", r#","compress":true"#] {
+            let mut a = session("Kh9d5c2s", &w0, &w1, extra);
+            a.step(7);
+            let ck = a.checkpoint();
+            let mut b = session("Kh9d5c2s", &w0, &w1, extra);
+            b.load_checkpoint(&ck).unwrap();
+            assert_eq!(b.solver.iterations, 7);
+            a.step(3);
+            b.step(3);
+            assert_eq!(a.solver.ev(), b.solver.ev());
+            let mut other = session("Kh9d5c2s", &w1, &w0, extra);
+            assert!(other.load_checkpoint(&ck).is_err());
+            assert!(b.load_checkpoint(&ck[..ck.len() - 1]).is_err());
+        }
+    }
+
+    #[test]
+    fn zero_sum_values_and_exploitability_fall() {
+        let w = vec![1.0; 1326];
+        let mut s = session("Kh9d5c2sJh", &w, &weights(9, 1326), "");
+        let e0 = s.solver.exploitability().1;
+        s.step(200);
+        let ev = s.solver.ev();
+        assert!((ev[0] + ev[1]).abs() < 1e-4);
+        let e1 = s.solver.exploitability().1;
+        assert!(e1 < e0 / 20.0, "{e0} -> {e1}");
+    }
+}
