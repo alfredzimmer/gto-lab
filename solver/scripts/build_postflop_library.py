@@ -1,0 +1,133 @@
+"""Solve postflop spots on a set of flops and write them for the web app.
+
+Usage:
+  python scripts/build_postflop_library.py --spots BTN-r2.5_BB-c \
+      --flops Kh7d2c Ah9s4d --iters 150
+
+For each (spot, flop) it runs the native solver on the spot's preflop ranges
+and writes public/data/postflop/<spot>/<flop>.json with every flop decision:
+per-hand strategies (3 decimals), each player's starting weights, and the
+measured exploitability. Files are written as each solve finishes, and an
+index.json lists everything available. Existing files are skipped unless
+--force.
+"""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from poker_solver.postflop import native  # noqa: E402
+from poker_solver.postflop.cards import COMBOS, card_str, parse_board  # noqa: E402
+from poker_solver.preflop.classes import to_combos  # noqa: E402
+
+PREFLOP = ROOT / "poker_solver/preflop/preflop_6max.json"
+LIBRARY_TREE = ROOT / "poker_solver/postflop/library_tree.json"
+OUT = ROOT.parent / "public/data/postflop"
+
+
+def _r(x, nd=3):
+    return [round(float(v), nd) for v in x]
+
+
+def _entry(d: dict) -> dict:
+    return {
+        "spot": d["spot"]["id"],
+        "flop": d["flop"],
+        "matchup": d["spot"]["matchup"],
+        "pct_pot": d["exploitability_pct_pot"],
+    }
+
+
+def write_index(new: dict | None = None):
+    """Rebuild index.json. Reuses the existing index for files it already
+    lists (no re-parsing of every solution); only files it doesn't know are
+    read. `new` is the solution just written, added without re-reading."""
+    path = OUT / "index.json"
+    known = {}
+    if path.exists():
+        known = {(e["spot"], e["flop"]): e for e in json.loads(path.read_text())}
+    if new is not None:
+        known[(new["spot"]["id"], new["flop"])] = _entry(new)
+    entries = []
+    for f in sorted(OUT.glob("*/*.json")):
+        key = (f.parent.name, f.stem)
+        entries.append(known.get(key) or _entry(json.loads(f.read_text())))
+    path.write_text(json.dumps(entries, separators=(",", ":")))
+
+
+def solve(spot: dict, flop: str, iters: int, tree: dict) -> dict:
+    ranges = (
+        to_combos(np.array(spot["ranges"]["oop"])),
+        to_combos(np.array(spot["ranges"]["ip"])),
+    )
+    t0 = time.time()
+    res = native.solve(
+        flop, ranges, spot["pot"], spot["stack"], iters, tree,
+        report_every=max(iters // 6, 1), verbose=True,
+    )
+    last = res["exploitability"][-1]
+    hands = [[f"{card_str(COMBOS[c][0])}{card_str(COMBOS[c][1])}" for c in hs] for hs in res["hands"]]
+    weights = [_r([ranges[p][c] for c in res["hands"][p]], 4) for p in (0, 1)]
+    return {
+        "spot": {k: spot[k] for k in ("id", "matchup", "pot_type", "oop", "ip", "pot", "stack")},
+        "flop": flop,
+        "bet_tree": tree,
+        "iterations": res["iterations"],
+        "seconds": round(time.time() - t0, 1),
+        "exploitability_pct_pot": round(last["pct_pot"], 3),
+        "ev": _r(res["ev"]),
+        "hands": hands,  # per player, two cards in deck order, e.g. "3c4c"
+        "weights": weights,  # starting range weight per hand
+        "nodes": [
+            {
+                "path": n["path"],
+                "player": n["player"],
+                "actions": n["actions"],
+                "strategy": [_r(row) for row in n["strategy"]],
+            }
+            for n in res["nodes"]
+        ],
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--spots", nargs="+", required=True)
+    ap.add_argument("--flops", nargs="+", required=True)
+    ap.add_argument("--iters", type=int, default=150)
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--tree", default=str(LIBRARY_TREE), help="bet tree JSON")
+    args = ap.parse_args()
+
+    spots = {s["id"]: s for s in json.loads(PREFLOP.read_text())["spots"]}
+    tree = json.loads(Path(args.tree).read_text())
+    write_index()  # also repairs a missing or stale index when nothing new is solved
+    for sid in args.spots:
+        spot = spots[sid]
+        for flop in args.flops:
+            canon = "".join(card_str(c) for c in parse_board(flop))
+            dst = OUT / sid / f"{canon}.json"
+            if dst.exists() and not args.force:
+                print(f"skip {sid} {canon} (exists)")
+                continue
+            print(f"== {sid} on {canon}", flush=True)
+            data = solve(spot, canon, args.iters, tree)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(json.dumps(data, separators=(",", ":")))
+            write_index(data)
+            print(
+                f"wrote {dst.relative_to(ROOT.parent)}: {data['exploitability_pct_pot']}% pot "
+                f"in {data['seconds']}s, {dst.stat().st_size // 1024} KB",
+                flush=True,
+            )
+
+
+if __name__ == "__main__":
+    main()

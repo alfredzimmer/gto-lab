@@ -1,0 +1,330 @@
+/**
+ * Postflop study data: flop solutions from the native solver, written by
+ * `solver/scripts/build_postflop_library.py` to public/data/postflop/.
+ *
+ * A file holds every flop decision of one spot on one flop. Player 0 is out
+ * of position (acts first), player 1 in position. A line is a list of action
+ * tokens ("x", "b1.82", "r5.45", "a97.5", "c", "f"); bet/raise amounts are
+ * the actor's total chips in on this street.
+ */
+
+import { fmt } from "./format";
+import { IN_RANGE } from "./preflop";
+import { handClasses } from "./ranges";
+
+export interface PostflopIndexEntry {
+  spot: string;
+  flop: string;
+  matchup: string;
+  pct_pot: number;
+}
+
+export interface PostflopNode {
+  path: string;
+  player: number;
+  actions: string[];
+  /** strategy[action][hand], hands as in `hands[player]` */
+  strategy: number[][];
+}
+
+export interface PostflopSolution {
+  spot: {
+    id: string;
+    matchup: string;
+    pot_type: string;
+    oop: string;
+    ip: string;
+    pot: number;
+    stack: number;
+  };
+  flop: string;
+  bet_tree: BetTree;
+  iterations: number;
+  exploitability_pct_pot: number;
+  ev: number[];
+  /** per player, "3c4c"-style combos in the starting range */
+  hands: string[][];
+  /** per player, starting range weight of each hand */
+  weights: number[][];
+  nodes: PostflopNode[];
+}
+
+export interface BetTree {
+  streets: Record<
+    string,
+    { bets: number[]; raises: number[]; bet_all_in?: boolean }
+  >;
+  max_raises: number;
+}
+
+/** e.g. "flop 33% / 75%, turn 66%, river 75%; 1 raise per street (3× or all-in)". */
+export function describeBetTree(bt: BetTree): string {
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const streets = ["flop", "turn", "river"]
+    .filter((st) => bt.streets[st])
+    .map((st) => {
+      const s = bt.streets[st];
+      const sizes = [...s.bets.map(pct), ...(s.bet_all_in ? ["all-in"] : [])];
+      return `${st} ${sizes.join(" / ")}`;
+    });
+  const raiseSizes = [
+    ...new Set(Object.values(bt.streets).flatMap((s) => s.raises)),
+  ]
+    .map((m) => `${m}×`)
+    .concat("all-in")
+    .join(" or ");
+  const n = bt.max_raises;
+  return `${streets.join(", ")}; ${n} raise${n === 1 ? "" : "s"} per street (${raiseSizes})`;
+}
+
+export interface IndexedSolution {
+  sol: PostflopSolution;
+  nodes: Map<string, PostflopNode>;
+}
+
+const BASE = "/data/postflop";
+
+/** The solved-flop index. A missing index (404) means "nothing solved yet";
+ * any other failure throws so the page can show a real error. */
+export async function loadIndex(): Promise<PostflopIndexEntry[]> {
+  const res = await fetch(`${BASE}/index.json`);
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`flop index: HTTP ${res.status}`);
+  return (await res.json()) as PostflopIndexEntry[];
+}
+
+export async function loadSolution(
+  spot: string,
+  flop: string,
+): Promise<IndexedSolution> {
+  const res = await fetch(`${BASE}/${encodeURIComponent(spot)}/${flop}.json`);
+  if (!res.ok) throw new Error(`postflop data: HTTP ${res.status}`);
+  return indexSolution((await res.json()) as PostflopSolution);
+}
+
+export function indexSolution(sol: PostflopSolution): IndexedSolution {
+  return { sol, nodes: new Map(sol.nodes.map((n) => [n.path, n])) };
+}
+
+export const pathOf = (tokens: string[]) => tokens.join(" ");
+
+export type PostflopState =
+  | { kind: "decision"; node: PostflopNode }
+  | { kind: "fold"; winner: number }
+  | { kind: "street-over"; allIn: boolean };
+
+/** Each player's chips in on this street after `tokens`. */
+export function streetContrib(
+  s: IndexedSolution,
+  tokens: string[],
+): [number, number] {
+  const c: [number, number] = [0, 0];
+  tokens.forEach((t, i) => {
+    const node = s.nodes.get(pathOf(tokens.slice(0, i)));
+    if (!node) return;
+    const p = node.player;
+    if (t === "c") c[p] = Math.max(c[0], c[1]);
+    else if ("bra".includes(t[0])) c[p] = Number(t.slice(1));
+  });
+  return c;
+}
+
+export function stateAt(s: IndexedSolution, tokens: string[]): PostflopState {
+  const node = s.nodes.get(pathOf(tokens));
+  if (node) return { kind: "decision", node };
+  const last = tokens[tokens.length - 1];
+  const prev = s.nodes.get(pathOf(tokens.slice(0, -1)));
+  if (last === "f" && prev) return { kind: "fold", winner: 1 - prev.player };
+  const c = streetContrib(s, tokens);
+  return {
+    kind: "street-over",
+    allIn: Math.max(...c) >= s.sol.spot.stack - 1e-9,
+  };
+}
+
+/** Per-hand range weight of each player after `tokens`. */
+export function reachAlong(
+  s: IndexedSolution,
+  tokens: string[],
+): [number[], number[]] {
+  const reach: [number[], number[]] = [
+    [...s.sol.weights[0]],
+    [...s.sol.weights[1]],
+  ];
+  for (let i = 0; i < tokens.length; i++) {
+    const node = s.nodes.get(pathOf(tokens.slice(0, i)));
+    if (!node) break;
+    const k = node.actions.indexOf(tokens[i]);
+    if (k < 0) break;
+    const r = reach[node.player];
+    const row = node.strategy[k];
+    for (let h = 0; h < r.length; h++) r[h] *= row[h];
+  }
+  return reach;
+}
+
+export interface ActionInfo {
+  token: string;
+  /** button text, e.g. "Bet 1.82 (33%)" */
+  label: string;
+  /** legend text, e.g. "Bet 33%" */
+  name: string;
+  color: string;
+}
+
+/** Labels, legend names and colors for the actions at `node`. */
+export function actionInfo(
+  s: IndexedSolution,
+  tokens: string[],
+  node: PostflopNode,
+): ActionInfo[] {
+  const c = streetContrib(s, tokens);
+  const pot = s.sol.spot.pot + c[0] + c[1];
+  const facing = Math.max(...c) - c[node.player];
+  return node.actions.map((a) => {
+    if (a === "f")
+      return {
+        token: a,
+        label: "Fold",
+        name: "Fold",
+        color: "var(--gto-fold)",
+      };
+    if (a === "x")
+      return {
+        token: a,
+        label: "Check",
+        name: "Check",
+        color: "var(--gto-call)",
+      };
+    if (a === "c")
+      return {
+        token: a,
+        label: `Call ${fmt(facing)}`,
+        name: "Call",
+        color: "var(--gto-call)",
+      };
+    const to = Number(a.slice(1));
+    if (a[0] === "a")
+      return {
+        token: a,
+        label: `All-in ${fmt(to)}`,
+        name: "All-in",
+        color: "var(--gto-allin)",
+      };
+    if (a[0] === "r")
+      return {
+        token: a,
+        label: `Raise ${fmt(to)}`,
+        name: "Raise",
+        color: "var(--gto-raise-over)",
+      };
+    const pct = Math.round((100 * (to - c[node.player])) / pot);
+    return {
+      token: a,
+      label: `Bet ${fmt(to)} (${pct}%)`,
+      name: `Bet ${pct}%`,
+      color: pct < 50 ? "var(--gto-raise-half)" : "var(--gto-raise-pot)",
+    };
+  });
+}
+
+const RANKS = "AKQJT98765432";
+const SUITS = "cdhs";
+const CLASS_LABELS = handClasses().map((c) => c.label);
+const CLASS_INDEX = new Map(CLASS_LABELS.map((l, i) => [l, i]));
+
+/** "3c4c" -> "4c3c" (higher rank first, the order players read hands in). */
+export function displayCombo(h: string): string {
+  return RANKS.indexOf(h[0]) <= RANKS.indexOf(h[2])
+    ? h
+    : h.slice(2) + h.slice(0, 2);
+}
+
+export function classOf(h: string): string {
+  const d = displayCombo(h);
+  if (d[0] === d[2]) return d[0] + d[2];
+  return d[0] + d[2] + (d[1] === d[3] ? "s" : "o");
+}
+
+/** Combos of each class not blocked by the board. */
+function availableCombos(board: string[]): number[] {
+  const dead = new Set(board);
+  const out = new Array(169).fill(0);
+  for (let i = 0; i < 13; i++)
+    for (let j = 0; j < 13; j++)
+      for (let s1 = 0; s1 < 4; s1++)
+        for (let s2 = 0; s2 < 4; s2++) {
+          const a = RANKS[i] + SUITS[s1];
+          const b = RANKS[j] + SUITS[s2];
+          if (a === b || dead.has(a) || dead.has(b)) continue;
+          if (i === j ? s1 >= s2 : i > j) continue; // each unordered combo once
+          out[CLASS_INDEX.get(classOf(a + b)) ?? 0]++;
+        }
+  return out;
+}
+
+export function boardCards(flop: string): string[] {
+  return [flop.slice(0, 2), flop.slice(2, 4), flop.slice(4, 6)];
+}
+
+export interface PostflopGrid {
+  cells: {
+    label: string;
+    weight: number;
+    probs: number[] | null;
+    combos: { cards: string; probs: number[]; weight: number }[];
+  }[];
+  aggregate: number[];
+  /** weighted combos in the acting range */
+  totalCombos: number;
+}
+
+/** Strategy grid for the player to act: classes aggregate their combos by range weight. */
+export function postflopGrid(
+  s: IndexedSolution,
+  node: PostflopNode,
+  reach: [number[], number[]],
+): PostflopGrid {
+  const hands = s.sol.hands[node.player];
+  const r = reach[node.player];
+  const na = node.actions.length;
+  const avail = availableCombos(boardCards(s.sol.flop));
+  const sums = CLASS_LABELS.map(() => ({
+    w: 0,
+    p: new Array(na).fill(0),
+    combos: [] as PostflopGrid["cells"][number]["combos"],
+  }));
+  const aggregate = new Array(na).fill(0);
+  let total = 0;
+  hands.forEach((h, idx) => {
+    const ci = CLASS_INDEX.get(classOf(h));
+    if (ci === undefined) return;
+    const w = r[idx];
+    const probs = node.strategy.map((row) => row[idx]);
+    const cell = sums[ci];
+    cell.combos.push({ cards: displayCombo(h), probs, weight: w });
+    if (w <= 0) return;
+    cell.w += w;
+    total += w;
+    probs.forEach((p, k) => {
+      cell.p[k] += p * w;
+      aggregate[k] += p * w;
+    });
+  });
+  return {
+    cells: sums.map((c, i) => ({
+      label: CLASS_LABELS[i],
+      weight: avail[i] > 0 ? c.w / avail[i] : 0,
+      // Same rule as preflop: in range when the class's share is >= 0.5%.
+      probs:
+        avail[i] > 0 && c.w / avail[i] >= IN_RANGE
+          ? c.p.map((v) => v / c.w)
+          : null,
+      combos: c.combos.sort((a, b) => b.weight - a.weight),
+    })),
+    aggregate: aggregate.map((v) => (total > 0 ? v / total : 0)),
+    totalCombos: total,
+  };
+}
+
+export { fmt };

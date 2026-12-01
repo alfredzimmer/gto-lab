@@ -28,8 +28,8 @@ A small, fixed bet tree is what keeps step 2 tractable.
 | 1 | Fixed bet tree as config | done (#15) |
 | 2 | Tabular postflop solver: numpy reference + native Rust port | done (#15, #16); flop speed below target |
 | 3 | 6-max preflop solver + postflop spot export | done (#17); realization factors are placeholders |
-| 4 | Precomputed spot library | next |
-| 5 | Product: show the solutions in the app | started: `/preflop` 6-max range explorer (#20) |
+| 4 | Precomputed spot library | started: BTN vs BB single-raised pot on 6 flops, shown at `/postflop` |
+| 5 | Product: show the solutions in the app | Study area (Preflop · Flop) redesigned per `docs/design/` |
 
 ## Done
 
@@ -87,7 +87,20 @@ Known limits:
 
 ### Phase 4: spot library
 
-Prerequisites, in order:
+**Started.** `solver/scripts/build_postflop_library.py` solves spots × flops
+natively and writes `public/data/postflop/`. It uses a leaner library tree,
+`poker_solver/postflop/library_tree.json`:
+- flop 33% / 75%, turn 66%, river 75%;
+- one raise per street (3× or all-in).
+
+That is about half the default tree. On K♥7♦2♣, BTN vs BB single-raised pot
+(BB 893 combos vs BTN 440), it reached **0.43% pot in 8.3 minutes**, which
+meets the original target.
+
+The first batch is BTN vs BB single-raised pot on six flops of different
+textures. More spots and flops are a matter of compute time.
+
+Remaining prerequisites, in order:
 
 1. **Flop solve speed.** Steps, in expected order of payoff:
    - allocation-free traversal (per-thread scratch buffers);
@@ -109,9 +122,11 @@ Then:
 
 - Done: `/preflop` shows the 6-max preflop solution. Pick a position, walk the
   line and see the acting player's range and strategy on the 13×13 grid.
+- Practice and Play (heads-up Deep CFR model) were removed on 2026-11-30 to focus
+  the product on Study.
 - Next, without waiting for Phase 4: a preflop trainer mode graded against
   the solver, then turn and river spots (fast enough to solve already).
-- Spot picker (positions, pot type, flop) in `/trainer` and `/ranges`.
+- Spot picker (positions, pot type, flop) in `/study`.
 - Grade decisions by EV loss against the tabular solution, reusing the
   existing EV-loss grading.
-- Keep the Deep CFR network only as the `/play` opponent bot, or retire it.
+- Retire the Deep CFR network (`/ranges`) once Study covers its use.
