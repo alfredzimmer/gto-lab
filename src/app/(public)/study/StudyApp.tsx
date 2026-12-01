@@ -278,7 +278,16 @@ export default function StudyApp() {
   );
   const sGrid = useMemo(
     () =>
-      cur && sNode && sReach ? postflopGrid(cur.sol, sNode, sReach) : null,
+      cur && sNode && sReach
+        ? postflopGrid(
+            cur.sol,
+            sNode,
+            sReach,
+            // Show EVs as the actor's expected pot share (see postflopGrid).
+            cur.sol.sol.spot.pot / 2 +
+              streetContrib(cur.sol, cur.tokens)[sNode.player],
+          )
+        : null,
     [cur, sNode, sReach],
   );
   const sInfo = useMemo(

@@ -128,6 +128,32 @@ describe("postflop study data", () => {
     expect(g.totalCombos).toBeCloseTo(1);
     expect(g.aggregate).toEqual([0.5, 0.5, 0, 0]);
   });
+
+  test("grid carries per-hand EV (as pot share) and equity when present", () => {
+    const reach = reachAlong(s, ["x", "b1.82"]);
+    const node = {
+      ...sol.nodes[2],
+      ev: [
+        [1.5, null],
+        [0, 0],
+      ],
+      equity: [
+        [0.9, null],
+        [0.5, 0.5],
+      ],
+    };
+    const g = postflopGrid(s, node, reach, 4);
+    const aa = g.cells.find((c) => c.label === "AA");
+    expect(aa?.combos[0].ev).toBeCloseTo(5.5); // 1.5 + offset 4
+    expect(aa?.combos[0].equity).toBeCloseTo(0.9);
+    expect(aa?.ev).toBeCloseTo(5.5);
+    // a hand with no details (null) gets none
+    const k43 = g.cells.find((c) => c.label === "43s");
+    expect(k43?.combos[0].ev).toBeUndefined();
+    expect(k43?.ev).toBeUndefined();
+    // nodes without details are unchanged
+    expect(postflopGrid(s, sol.nodes[2], reach).cells[0].ev).toBeUndefined();
+  });
 });
 
 describe("bet tree description", () => {

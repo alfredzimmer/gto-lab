@@ -58,6 +58,53 @@ impl Store {
         r
     }
 
+    /// Write the raw contents (little-endian) for a checkpoint.
+    pub fn write_to(&self, w: &mut impl std::io::Write) -> std::io::Result<()> {
+        match self {
+            Store::Full(v) => v.iter().try_for_each(|x| w.write_all(&x.to_le_bytes())),
+            Store::I16 { q, scale } => {
+                w.write_all(&scale.to_le_bytes())?;
+                q.iter().try_for_each(|x| w.write_all(&x.to_le_bytes()))
+            }
+            Store::U16 { q, scale } => {
+                w.write_all(&scale.to_le_bytes())?;
+                q.iter().try_for_each(|x| w.write_all(&x.to_le_bytes()))
+            }
+        }
+    }
+
+    /// Read back what `write_to` wrote, into a store of the same kind and
+    /// length.
+    pub fn read_from(&mut self, r: &mut impl std::io::Read) -> std::io::Result<()> {
+        let mut b4 = [0u8; 4];
+        let mut b2 = [0u8; 2];
+        match self {
+            Store::Full(v) => {
+                for x in v.iter_mut() {
+                    r.read_exact(&mut b4)?;
+                    *x = f32::from_le_bytes(b4);
+                }
+            }
+            Store::I16 { q, scale } => {
+                r.read_exact(&mut b4)?;
+                *scale = f32::from_le_bytes(b4);
+                for x in q.iter_mut() {
+                    r.read_exact(&mut b2)?;
+                    *x = i16::from_le_bytes(b2);
+                }
+            }
+            Store::U16 { q, scale } => {
+                r.read_exact(&mut b4)?;
+                *scale = f32::from_le_bytes(b4);
+                for x in q.iter_mut() {
+                    r.read_exact(&mut b2)?;
+                    *x = u16::from_le_bytes(b2);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn encode(&mut self, seed: u64, v: &[f32]) {
         match self {
             Store::Full(old) => old.copy_from_slice(v),
