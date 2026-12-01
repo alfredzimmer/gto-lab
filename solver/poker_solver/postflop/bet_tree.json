@@ -1,0 +1,9 @@
+{
+  "_comment": "Phase 1 bet tree (see ROADMAP.md). Bet sizes are fractions of the pot. Raise sizes are 'raise to N x the facing bet'. All-in is always a legal raise; bet_all_in adds it as an opening bet too. max_raises counts raises after the first bet on a street.",
+  "streets": {
+    "flop": { "bets": [0.33, 0.75], "raises": [3.0], "bet_all_in": false },
+    "turn": { "bets": [0.66], "raises": [3.0], "bet_all_in": false },
+    "river": { "bets": [0.75], "raises": [3.0], "bet_all_in": true }
+  },
+  "max_raises": 2
+}
