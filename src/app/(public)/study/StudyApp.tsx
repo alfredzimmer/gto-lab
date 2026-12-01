@@ -53,6 +53,14 @@ import {
   toCallAt,
 } from "@/lib/gto/preflop";
 import { COMBOS_PER_KIND, handClasses } from "@/lib/gto/ranges";
+import {
+  type FlopTable,
+  canonicalize,
+  loadFlopTable,
+  nearestSolved,
+  relabelSolution,
+  suitMapBetween,
+} from "@/lib/gto/flops";
 import { solveInBrowser } from "@/lib/gto/solver-client";
 import { nextStreetSpec, toSolution } from "@/lib/gto/streets";
 
@@ -98,7 +106,14 @@ export default function StudyApp() {
   const [failed, setFailed] = useState(false);
   const [indexFailed, setIndexFailed] = useState(false);
   const [pre, setPre] = useState<string[]>([]);
+  // `flop` is the library file to load; `flopWanted` the user's own board
+  // when it's a suit relabelling of that file; `flopApprox` the user's board
+  // when only the nearest solved texture could be shown.
   const [flop, setFlop] = useState<string | null>(null);
+  const [flopWanted, setFlopWanted] = useState<string[] | null>(null);
+  const [flopApprox, setFlopApprox] = useState<string | null>(null);
+  const [flopPicks, setFlopPicks] = useState<string[]>([]);
+  const [flopTable, setFlopTable] = useState<FlopTable | null>(null);
   const [flopError, setFlopError] = useState<string | null>(null);
   const [streets, setStreets] = useState<Street[]>([]);
   const [solving, setSolving] = useState<Solving | null>(null);
@@ -112,6 +127,9 @@ export default function StudyApp() {
     loadIndex()
       .then(setIndex)
       .catch(() => setIndexFailed(true));
+    loadFlopTable()
+      .then(setFlopTable)
+      .catch(() => setFlopTable(null));
   }, []);
 
   const pState = useMemo(
@@ -131,12 +149,51 @@ export default function StudyApp() {
     if (!spot || !flop) return;
     let stale = false;
     loadSolution(spot.id, flop)
-      .then((s) => !stale && setStreets([{ sol: s, tokens: [] }]))
+      .then((s) => {
+        if (stale) return;
+        const shown = flopWanted
+          ? relabelSolution(s, suitMapBetween(boardCards(flop), flopWanted))
+          : s;
+        setStreets([{ sol: shown, tokens: [] }]);
+      })
       .catch((e) => !stale && setFlopError(String(e)));
     return () => {
       stale = true;
     };
-  }, [spot, flop]);
+  }, [spot, flop, flopWanted]);
+
+  /** Pick a flop: a solved file directly, or any 3 cards. */
+  const chooseFlop = useCallback(
+    (
+      file: string | null,
+      wanted: string[] | null = null,
+      approx: string | null = null,
+    ) => {
+      setFlop(file);
+      setFlopWanted(wanted);
+      setFlopApprox(approx);
+      setFlopPicks([]);
+    },
+    [],
+  );
+  const dealAnyFlop = useCallback(
+    (cards: string[]) => {
+      if (!spot) return;
+      const byCanon = new Map(
+        spotFlops.map((e) => [canonicalize(boardCards(e.flop)).canon, e.flop]),
+      );
+      const { canon } = canonicalize(cards);
+      const exact = byCanon.get(canon);
+      if (exact) return chooseFlop(exact, cards);
+      const near = flopTable
+        ? nearestSolved(flopTable, canon, [...byCanon.keys()])
+        : null;
+      if (near)
+        return chooseFlop(byCanon.get(near) ?? null, null, cards.join(""));
+      setFlopError("no solved flop to compare with");
+    },
+    [spot, spotFlops, flopTable, chooseFlop],
+  );
 
   const stopSolve = useCallback(() => {
     cancelSolve.current?.();
@@ -203,10 +260,10 @@ export default function StudyApp() {
     (n: number) => {
       stopSolve();
       setPre((p) => p.slice(0, n));
-      setFlop(null);
+      chooseFlop(null);
       setStreets([]);
     },
-    [stopSolve],
+    [stopSolve, chooseFlop],
   );
   /** Keep streets[0..i] and cut street i's line to its first n actions. */
   const rewindStreet = useCallback(
@@ -227,9 +284,9 @@ export default function StudyApp() {
     if (cur?.tokens.length)
       return rewindStreet(streets.length - 1, cur.tokens.length - 1);
     if (streets.length > 1) return setStreets((ss) => ss.slice(0, -1));
-    if (flop) return setFlop(null);
+    if (flop) return chooseFlop(null);
     setPre((p) => p.slice(0, -1));
-  }, [solving, stopSolve, cur, streets.length, rewindStreet, flop]);
+  }, [solving, stopSolve, cur, streets.length, rewindStreet, flop, chooseFlop]);
   const reset = useCallback(() => rewindPre(0), [rewindPre]);
   const startAt = useCallback(
     (pos: string) => {
@@ -237,10 +294,10 @@ export default function StudyApp() {
       stopSolve();
       const order = tree.data.positions;
       setPre(order.slice(0, order.indexOf(pos)).map((p) => `${p}:f`));
-      setFlop(null);
+      chooseFlop(null);
       setStreets([]);
     },
-    [tree, stopSolve],
+    [tree, stopSolve, chooseFlop],
   );
 
   /** Deal `card` after the current street closed and re-solve in the browser. */
@@ -303,7 +360,7 @@ export default function StudyApp() {
       cards: cards.slice(prevLen),
       onRewind: () => {
         stopSolve();
-        if (si === 0) setFlop(null);
+        if (si === 0) chooseFlop(null);
         else setStreets((ss) => ss.slice(0, si));
       },
     });
@@ -360,7 +417,7 @@ export default function StudyApp() {
               <button
                 key={f.flop}
                 type="button"
-                onClick={() => setFlop(f.flop)}
+                onClick={() => chooseFlop(f.flop)}
                 aria-pressed={f.flop === flop}
                 aria-label={`Flop ${f.flop}, exploitability ${f.pct_pot.toFixed(2)}% of pot`}
                 className={`flex gap-0.5 rounded-chip p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
@@ -372,6 +429,26 @@ export default function StudyApp() {
                 ))}
               </button>
             ))}
+          </div>
+        )}
+        {spotFlops.length > 0 && (
+          <div className="mt-2">
+            <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-ink-3">
+              Or any flop {flopPicks.length > 0 && `· ${flopPicks.join(" ")}`}
+            </span>
+            <div className="mt-1 w-[440px]">
+              <CardPicker
+                dead={new Set()}
+                selected={new Set(flopPicks)}
+                onPick={(c) => {
+                  const next = flopPicks.includes(c)
+                    ? flopPicks.filter((x) => x !== c)
+                    : [...flopPicks, c];
+                  if (next.length === 3) dealAnyFlop(next);
+                  else setFlopPicks(next);
+                }}
+              />
+            </div>
           </div>
         )}
         {flop && !flopError && (
@@ -550,7 +627,12 @@ export default function StudyApp() {
   const resolved = streets.length > 1;
 
   let notice: { text: string; warn?: boolean } | null = null;
-  if (pDecision && !pDecision.trained)
+  if (phase === "post" && flopApprox && streets[0])
+    notice = {
+      text: `${boardCards(flopApprox).join(" ")} isn't solved for this pot yet, so this shows the nearest solved texture, ${boardCards(streets[0].sol.sol.flop).join(" ")}. It's an approximation; later streets inherit it.`,
+      warn: true,
+    };
+  else if (pDecision && !pDecision.trained)
     notice = {
       text: "The solved strategy never takes this line, so there is no meaningful strategy here. Go back a step.",
     };
