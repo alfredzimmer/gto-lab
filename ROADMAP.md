@@ -29,7 +29,7 @@ A small, fixed bet tree is what keeps step 2 tractable.
 | 2 | Tabular postflop solver: numpy reference + native Rust port | done (#15, #16); flop speed below target |
 | 3 | 6-max preflop solver + postflop spot export | done (#17); realization factors are placeholders |
 | 4 | Precomputed spot library | next |
-| 5 | Spot picker in trainer / range explorer | not started |
+| 5 | Product: show the solutions in the app | started: `/preflop` 6-max range explorer (#20) |
 
 ## Done
 
@@ -107,6 +107,10 @@ Then:
 
 ### Phase 5: product
 
+- Done: `/preflop` shows the 6-max preflop solution. Pick a position, walk the
+  line and see the acting player's range and strategy on the 13×13 grid.
+- Next, without waiting for Phase 4: a preflop trainer mode graded against
+  the solver, then turn and river spots (fast enough to solve already).
 - Spot picker (positions, pot type, flop) in `/trainer` and `/ranges`.
 - Grade decisions by EV loss against the tabular solution, reusing the
   existing EV-loss grading.
