@@ -126,6 +126,8 @@ def test_exported_spot_feeds_postflop_solver():
     )
     spots = {s["id"]: s for s in data["spots"]}
     assert len(spots) == len(data["spots"])  # ids are unique
+    # every called terminal is exported; rare ones are flagged, not dropped
+    assert any(s["rare"] for s in data["spots"]) and not spots["BTN-r2.5_BB-c"]["rare"]
     spot = spots["BTN-r2.5_BB-c"]
     assert (spot["ip"], spot["oop"]) == ("BTN", "BB")
     assert spot["pot"] == pytest.approx(5.5) and spot["stack"] == pytest.approx(97.5)

@@ -27,6 +27,8 @@ export interface PreflopSpot {
   path: string;
   matchup: string;
   pot_type: string;
+  /** line is (almost) never played in the solution; ranges are near empty */
+  rare: boolean;
   ip: string;
   oop: string;
   pot: number;
@@ -77,7 +79,9 @@ export type PreflopState =
   | { kind: "decision"; node: PreflopNode }
   | { kind: "flop"; spot: PreflopSpot }
   | { kind: "allin" }
-  | { kind: "won"; winner: string };
+  | { kind: "won"; winner: string }
+  /** a line the exported tree doesn't cover (should not happen) */
+  | { kind: "unknown" };
 
 /** Chips each position has put in after `tokens` (blinds included). */
 export function contributions(
@@ -100,11 +104,17 @@ export function stateAt(tree: PreflopTree, tokens: string[]): PreflopState {
   if (node) return { kind: "decision", node };
   const spot = tree.spots.get(path);
   if (spot) return { kind: "flop", spot };
+  const last = tokens[tokens.length - 1] ?? "";
   const contrib = contributions(tree, tokens);
-  if (Object.values(contrib).some((v) => v >= tree.data.stack)) {
-    const last = tokens[tokens.length - 1];
-    if (last?.endsWith(":c")) return { kind: "allin" };
+  if (
+    last.endsWith(":c") &&
+    Object.values(contrib).some((v) => v >= tree.data.stack)
+  ) {
+    return { kind: "allin" };
   }
+  // Only a fold can end the hand without a node or spot; never guess a
+  // winner after a call.
+  if (!last.endsWith(":f")) return { kind: "unknown" };
   // Everyone else folded: the last aggressor (or the big blind) wins.
   let winner = tree.data.positions[tree.data.positions.length - 1];
   for (const t of tokens) {
@@ -133,6 +143,51 @@ export function reachAlong(
 }
 
 const COMBOS = { pair: 6, suited: 4, offsuit: 12 } as const;
+const CLASS_COMBOS = handClasses().map((c) => COMBOS[c.kind]);
+
+/** Fraction of all deals in which `pos` plays along `tokens` (own actions only). */
+function massOf(reach: number[]): number {
+  let m = 0;
+  for (let c = 0; c < 169; c++) m += reach[c] * CLASS_COMBOS[c];
+  return m / 1326;
+}
+
+/**
+ * How often the opponents of the player to act take this line. When it is
+ * ~0 the solver never visited the node, so its strategy is the untrained
+ * uniform mix and must not be shown as solved play.
+ */
+export function opponentsReach(
+  tree: PreflopTree,
+  tokens: string[],
+  actor: string,
+): number {
+  const reach = reachAlong(tree, tokens);
+  let p = 1;
+  for (const pos of tree.data.positions)
+    if (pos !== actor) p *= massOf(reach[pos]);
+  return p;
+}
+
+/** Below this, a line counts as never played. */
+export const UNREACHED = 1e-6;
+
+/** How often the whole line happens (all players' actions), as a fraction of deals. */
+export function lineFrequency(tree: PreflopTree, tokens: string[]): number {
+  const reach = reachAlong(tree, tokens);
+  return tree.data.positions.reduce((p, pos) => p * massOf(reach[pos]), 1);
+}
+
+/** Chips the player to act must add to call (0 before anyone opens). */
+export function toCallAt(
+  tree: PreflopTree,
+  tokens: string[],
+  node: PreflopNode,
+): number {
+  if (!isOpened(tokens)) return 0;
+  const contrib = contributions(tree, tokens);
+  return Math.max(...Object.values(contrib)) - (contrib[node.position] ?? 0);
+}
 
 /**
  * Range grid for the player to act: per-class action mix, with classes the
@@ -209,8 +264,7 @@ export function actionLabels(
   tokens: string[],
   node: PreflopNode,
 ): Record<string, string> {
-  const contrib = contributions(tree, tokens);
-  const toCall = Math.max(...Object.values(contrib)) - contrib[node.position];
+  const toCall = toCallAt(tree, tokens, node);
   const kind = raiseKind(tokens);
   const out: Record<string, string> = {};
   for (const a of node.actions) {
@@ -254,6 +308,7 @@ export function actionColors(node: PreflopNode): Record<string, string> {
   return out;
 }
 
+/** Same as the solver's labels: up to 2 decimals, trailing zeros dropped. */
 export function fmt(x: number): string {
-  return Number.isInteger(x) ? String(x) : x.toFixed(1).replace(/\.0$/, "");
+  return x.toFixed(2).replace(/\.?0+$/, "");
 }

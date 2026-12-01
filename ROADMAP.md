@@ -73,8 +73,8 @@ prerequisites. Full measurements: `solver/VERIFICATION.md`.
 - **Called pots:** valued by equity realization.
 - **Result:** converges in ~2 min with realistic, position-ordered opening
   ranges (numbers in `solver/VERIFICATION.md`).
-- **Exported spots:** 66 heads-up postflop spots with both ranges, in
-  `preflop_6max.json`.
+- **Exported spots:** every heads-up pot that reaches the flop (85; 66
+  regular, 19 flagged `rare`) with both ranges, in `preflop_6max.json`.
 
 Known limits:
 - The realization factors (by pot type and position) are placeholders.

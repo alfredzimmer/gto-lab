@@ -56,7 +56,7 @@ def solve(
         "stack": stack,
         "oop": [float(x) for x in ranges[0]],
         "ip": [float(x) for x in ranges[1]],
-        "bet_tree": bet_tree or json.loads(DEFAULT_TREE.read_text()),
+        "bet_tree": bet_tree if bet_tree is not None else json.loads(DEFAULT_TREE.read_text()),
         "iterations": iterations,
         "report_every": report_every,
         "target_pct_pot": target_pct_pot,

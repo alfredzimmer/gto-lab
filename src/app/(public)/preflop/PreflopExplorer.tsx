@@ -11,7 +11,10 @@ import {
   contributions,
   describeLine,
   fmt,
-  isOpened,
+  lineFrequency,
+  opponentsReach,
+  toCallAt,
+  UNREACHED,
   loadPreflopTree,
   preflopGrid,
   stateAt,
@@ -37,7 +40,21 @@ export default function PreflopExplorer() {
     () => (tree ? stateAt(tree, tokens) : null),
     [tree, tokens],
   );
-  const node = state?.kind === "decision" ? state.node : null;
+  const decision = state?.kind === "decision" ? state.node : null;
+  // A node the opponents never reach was never trained: its strategy is the
+  // uniform placeholder, so it is not shown as solved play.
+  const unreached = useMemo(
+    () =>
+      tree && decision
+        ? opponentsReach(tree, tokens, decision.position) < UNREACHED
+        : false,
+    [tree, tokens, decision],
+  );
+  const node = unreached ? null : decision;
+  const freq = useMemo(
+    () => (tree && tokens.length > 0 ? lineFrequency(tree, tokens) : null),
+    [tree, tokens],
+  );
   const grid = useMemo(
     () => (tree && node ? preflopGrid(tree, tokens, node) : null),
     [tree, tokens, node],
@@ -47,10 +64,7 @@ export default function PreflopExplorer() {
     [tree, tokens],
   );
   const pot = Object.values(contrib).reduce((s, v) => s + v, 0);
-  const toCall =
-    node && isOpened(tokens)
-      ? Math.max(...Object.values(contrib)) - (contrib[node.position] ?? 0)
-      : 0;
+  const toCall = tree && node ? toCallAt(tree, tokens, node) : 0;
 
   const takeAction = useCallback(
     (a: string) => {
@@ -147,6 +161,14 @@ export default function PreflopExplorer() {
           </span>
           <span className="text-slate-600 dark:text-slate-400">
             {describeLine(tokens)}
+            {freq !== null && freq >= UNREACHED && (
+              <span
+                className="ml-2 text-slate-400"
+                title="How often this exact line happens in the solved strategy, as a share of all deals"
+              >
+                ({freq < 0.001 ? "<0.1" : (freq * 100).toFixed(1)}% of deals)
+              </span>
+            )}
           </span>
           {node && (
             <span className="text-slate-600 dark:text-slate-400">
@@ -204,11 +226,15 @@ export default function PreflopExplorer() {
             />
           ) : (
             <div className="text-sm text-slate-600 dark:text-slate-400 py-2">
+              {unreached &&
+                "The solved strategy never takes this line, so there is no meaningful strategy here."}
               {state.kind === "flop" &&
-                `Heads-up to the flop: ${state.spot.matchup}, pot ${fmt(state.spot.pot)} BB, ${fmt(state.spot.stack)} BB behind.`}
+                `Heads-up to the flop: ${state.spot.matchup}, pot ${fmt(state.spot.pot)} BB, ${fmt(state.spot.stack)} BB behind.${state.spot.rare ? " (The solved strategy almost never reaches this pot.)" : ""}`}
               {state.kind === "allin" && "All-in and called — showdown."}
               {state.kind === "won" &&
-                `Everyone folds — ${state.winner} wins the pot.`}{" "}
+                `Everyone folds — ${state.winner} wins the pot.`}
+              {state.kind === "unknown" &&
+                "This line isn't in the exported solution."}{" "}
               Use Undo to step back.
             </div>
           )}

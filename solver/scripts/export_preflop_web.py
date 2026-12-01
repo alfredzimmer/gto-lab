@@ -40,7 +40,7 @@ def main():
             for n in d["nodes"]
         ],
         "spots": [
-            {k: s[k] for k in ("id", "path", "matchup", "pot_type", "ip", "oop", "pot", "stack")}
+            {k: s[k] for k in ("id", "path", "matchup", "pot_type", "rare", "ip", "oop", "pot", "stack")}
             for s in d["spots"]
         ],
     }

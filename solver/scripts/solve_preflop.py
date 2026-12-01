@@ -70,9 +70,9 @@ def main():
         a, b = t.pair
         oop, ip = (a, b) if s.cfg.in_position(pos[b], pos[a]) else (b, a)
         reach = reaches[id(t)]
-        mass = float(reach[oop] @ PRIOR)
-        if mass < 1e-4 or float(reach[ip] @ PRIOR) < 1e-4:
-            continue  # line is (almost) never played
+        # Kept even when (almost) never played, flagged so consumers can tell
+        # "rare" apart from "not a terminal"; the spot library skips these.
+        rare = min(float(reach[oop] @ PRIOR), float(reach[ip] @ PRIOR)) < 1e-4
         spots.append(
             {
                 # Stable id = the betting line without folds, e.g.
@@ -83,6 +83,7 @@ def main():
                 "matchup": f"{pos[ip]} vs {pos[oop]} ({t.pot_type})",
                 "path": t.path,
                 "pot_type": t.pot_type,
+                "rare": rare,
                 "oop": pos[oop],
                 "ip": pos[ip],
                 "pot": round(t.pot, 4),
