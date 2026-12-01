@@ -34,6 +34,35 @@ REFERENCE = {
 }
 
 
+# 5% rake capped at 6 chips, on the called pot (folds included): the game
+# is no longer zero-sum, so both players' values are checked.
+REFERENCE_RAKED = {
+    "river_rainbow": ("Kh7d2c9s4h", {"river": _st([0.5, 1.0], True)}, (-15.0729, 9.6934)),
+    "turn_twotone": ("Kh9h5c2c", {"turn": _st([0.5, 1.0]), "river": _st([0.5], True)}, (-11.4359, 5.9410)),
+}
+
+
+@pytest.mark.parametrize("name", list(REFERENCE_RAKED))
+def test_raked_game_values_match_reference_solver(name):
+    board, streets, ref = REFERENCE_RAKED[name]
+    rs = native.solve(
+        board,
+        (parse_range(OOP), parse_range(IP)),
+        100,
+        1800,
+        1000,
+        {"streets": streets, "max_raises": 0},
+        report_every=25,
+        target_pct_pot=0.1,
+        rake_rate=0.05,
+        rake_cap=6.0,
+    )
+    expl = rs["exploitability"][-1]["bb"]
+    for p in (0, 1):
+        assert rs["ev"][p] == pytest.approx(ref[p], abs=2 * expl + 2 * 0.1 + 0.01)
+    assert sum(rs["ev"]) < -4  # the rake leaves the game
+
+
 @pytest.mark.parametrize("name", list(REFERENCE))
 @pytest.mark.parametrize("compress", [False, True])
 def test_game_value_matches_reference_solver(name, compress):

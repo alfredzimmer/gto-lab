@@ -33,6 +33,11 @@ pub struct Spec {
     /// starting-street node (costs a few extra tree passes).
     #[serde(default)]
     pub node_details: bool,
+    /// Rake as a fraction of the pot (e.g. 0.05) and its cap in bb.
+    #[serde(default)]
+    pub rake_rate: f64,
+    #[serde(default)]
+    pub rake_cap: f64,
 }
 
 /// Fix one player's strategy at one node. `strategy[action][combo]` over
@@ -254,6 +259,10 @@ impl Session {
         let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len(), swaps: &swap_pairs }
             .build(&board);
         let mut solver = Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root, &swaps, spec.compress)?;
+        if !(0.0..1.0).contains(&spec.rake_rate) || spec.rake_cap < 0.0 {
+            return Err("rake_rate must be in [0, 1) and rake_cap >= 0".into());
+        }
+        solver.set_rake(spec.rake_rate, spec.rake_cap);
         if !spec.locks.is_empty() {
             let mut found = vec![false; spec.locks.len()];
             let combos = [&solver.hands[0].combo[..], &solver.hands[1].combo[..]];
