@@ -36,19 +36,30 @@ def _r(x, nd=3):
     return [round(float(v), nd) for v in x]
 
 
-def write_index():
+def _entry(d: dict) -> dict:
+    return {
+        "spot": d["spot"]["id"],
+        "flop": d["flop"],
+        "matchup": d["spot"]["matchup"],
+        "pct_pot": d["exploitability_pct_pot"],
+    }
+
+
+def write_index(new: dict | None = None):
+    """Rebuild index.json. Reuses the existing index for files it already
+    lists (no re-parsing of every solution); only files it doesn't know are
+    read. `new` is the solution just written, added without re-reading."""
+    path = OUT / "index.json"
+    known = {}
+    if path.exists():
+        known = {(e["spot"], e["flop"]): e for e in json.loads(path.read_text())}
+    if new is not None:
+        known[(new["spot"]["id"], new["flop"])] = _entry(new)
     entries = []
     for f in sorted(OUT.glob("*/*.json")):
-        d = json.loads(f.read_text())
-        entries.append(
-            {
-                "spot": d["spot"]["id"],
-                "flop": d["flop"],
-                "matchup": d["spot"]["matchup"],
-                "pct_pot": d["exploitability_pct_pot"],
-            }
-        )
-    (OUT / "index.json").write_text(json.dumps(entries, separators=(",", ":")))
+        key = (f.parent.name, f.stem)
+        entries.append(known.get(key) or _entry(json.loads(f.read_text())))
+    path.write_text(json.dumps(entries, separators=(",", ":")))
 
 
 def solve(spot: dict, flop: str, iters: int, tree: dict) -> dict:
@@ -97,6 +108,7 @@ def main():
 
     spots = {s["id"]: s for s in json.loads(PREFLOP.read_text())["spots"]}
     tree = json.loads(Path(args.tree).read_text())
+    write_index()  # also repairs a missing or stale index when nothing new is solved
     for sid in args.spots:
         spot = spots[sid]
         for flop in args.flops:
@@ -109,7 +121,7 @@ def main():
             data = solve(spot, canon, args.iters, tree)
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(json.dumps(data, separators=(",", ":")))
-            write_index()
+            write_index(data)
             print(
                 f"wrote {dst.relative_to(ROOT.parent)}: {data['exploitability_pct_pot']}% pot "
                 f"in {data['seconds']}s, {dst.stat().st_size // 1024} KB",

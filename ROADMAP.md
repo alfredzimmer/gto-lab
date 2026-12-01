@@ -122,9 +122,11 @@ Then:
 
 - Done: `/preflop` shows the 6-max preflop solution. Pick a position, walk the
   line and see the acting player's range and strategy on the 13×13 grid.
+- Practice and Play (heads-up Deep CFR model) were removed on 2026-11-30 to focus
+  the product on Study.
 - Next, without waiting for Phase 4: a preflop trainer mode graded against
   the solver, then turn and river spots (fast enough to solve already).
-- Spot picker (positions, pot type, flop) in `/trainer` and `/ranges`.
+- Spot picker (positions, pot type, flop) in `/study`.
 - Grade decisions by EV loss against the tabular solution, reusing the
   existing EV-loss grading.
-- Keep the Deep CFR network only as the `/play` opponent bot, or retire it.
+- Retire the Deep CFR network (`/ranges`) once Study covers its use.

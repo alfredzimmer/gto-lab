@@ -3,13 +3,13 @@ import Link from "next/link";
 const FACTS = [
   { label: "Format", value: "6-max · 100bb" },
   { label: "Preflop", value: "every position & line" },
-  { label: "Flop", value: "exact accuracy per board" },
+  { label: "Flop", value: "exact exploitability per board" },
   { label: "Solver", value: "own CFR, open source" },
 ];
 
 export default function HomePage() {
   return (
-    <main className="min-h-[calc(100vh-2.75rem)] flex flex-col">
+    <main className="min-h-[calc(100dvh-var(--header-h))] flex flex-col">
       <section className="flex-1 px-10 pt-24 pb-16 max-w-5xl">
         <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-accent">
           GTO Lab
@@ -21,7 +21,7 @@ export default function HomePage() {
         </h1>
         <p className="mt-6 max-w-xl text-[15px] leading-relaxed text-ink-2">
           Walk any line and see the strategy for every hand, combo by combo,
-          with the accuracy of every solution shown next to it.
+          with how exploitable each solution is shown next to it.
         </p>
         <div className="mt-10 flex gap-3">
           <Link
@@ -29,12 +29,6 @@ export default function HomePage() {
             className="font-mono text-[12px] uppercase tracking-[0.14em] px-5 py-2.5 rounded-chip bg-accent text-surface-0 font-semibold hover:brightness-110 outline-none focus-visible:ring-2 focus-visible:ring-ink"
           >
             [ Open study ]
-          </Link>
-          <Link
-            href="/trainer"
-            className="font-mono text-[12px] uppercase tracking-[0.14em] px-5 py-2.5 rounded-chip border border-line-strong text-ink-2 hover:text-ink hover:bg-surface-1 outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            [ Practice ]
           </Link>
         </div>
       </section>

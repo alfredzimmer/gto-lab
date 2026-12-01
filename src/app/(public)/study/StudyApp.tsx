@@ -71,13 +71,13 @@ export default function StudyApp() {
   const [tree, setTree] = useState<PreflopTree | null>(null);
   const [index, setIndex] = useState<PostflopIndexEntry[]>([]);
   const [failed, setFailed] = useState(false);
+  const [indexFailed, setIndexFailed] = useState(false);
   const [pre, setPre] = useState<string[]>([]);
   const [flop, setFlop] = useState<string | null>(null);
   const [post, setPost] = useState<string[]>([]);
   const [sol, setSol] = useState<IndexedSolution | null>(null);
   const [solError, setSolError] = useState<string | null>(null);
   const [rangeSide, setRangeSide] = useState<0 | 1>(0);
-  const focus = useFocusCell();
 
   useEffect(() => {
     loadPreflopTree()
@@ -85,7 +85,7 @@ export default function StudyApp() {
       .catch(() => setFailed(true));
     loadIndex()
       .then(setIndex)
-      .catch(() => setIndex([]));
+      .catch(() => setIndexFailed(true));
   }, []);
 
   const pState = useMemo(
@@ -250,9 +250,11 @@ export default function StudyApp() {
         </span>
         {spotFlops.length === 0 ? (
           <p className="mt-1 text-[12px] text-ink-2 max-w-[240px]">
-            {spot.rare
-              ? "This pot almost never happens."
-              : "No solved flops for this pot yet."}
+            {indexFailed
+              ? "Couldn't load the flop library. Reload to try again."
+              : spot.rare
+                ? "This pot almost never happens."
+                : "No solved flops for this pot yet."}
           </p>
         ) : (
           <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[420px]">
@@ -265,7 +267,7 @@ export default function StudyApp() {
                   setPost([]);
                 }}
                 aria-pressed={f.flop === flop}
-                aria-label={`Flop ${f.flop}, accuracy ${f.pct_pot.toFixed(2)}% pot`}
+                aria-label={`Flop ${f.flop}, exploitability ${f.pct_pot.toFixed(2)}% of pot`}
                 className={`flex gap-0.5 rounded-chip p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   f.flop === flop ? "ring-1 ring-accent" : "hover:bg-surface-1"
                 }`}
@@ -364,7 +366,6 @@ export default function StudyApp() {
     totalCombos = w;
     gridTitle = `${who} range to the flop · ${w.toFixed(0)} combos`;
   }
-  const detail = cells.find((c) => c.label === focus.focus);
 
   /* ---- stats + notices ---- */
   const potPre = Object.values(contrib).reduce((s, v) => s + v, 0);
@@ -415,7 +416,7 @@ export default function StudyApp() {
     pre.every((t) => t.endsWith(":f")) && phase === "pre" ? pre.length : -1;
 
   return (
-    <div className="h-[calc(100vh-2.75rem)] flex flex-col bg-line gap-px">
+    <div className="h-[calc(100dvh-var(--header-h))] flex flex-col bg-line gap-px">
       {/* Market-style header */}
       <div className="shrink-0 bg-surface-1 h-14 px-4 flex items-center gap-7">
         <div className="flex flex-col leading-tight">
@@ -439,7 +440,7 @@ export default function StudyApp() {
         )}
         {phase === "post" && sol && (
           <Stat
-            label="Accuracy"
+            label="Exploitability"
             value={`${sol.sol.exploitability_pct_pot.toFixed(2)}% pot`}
             title="Exact exploitability of this flop solution: what a perfect opponent could win against it, as a share of the pot. Lower is better."
           />
@@ -484,69 +485,32 @@ export default function StudyApp() {
         </div>
       )}
 
-      {/* Main: grid | strategy + hand */}
-      <div className="flex-1 min-h-0 flex gap-px">
-        <Panel
-          className="h-full aspect-square shrink-0 max-w-[68%]"
-          title={gridTitle || "Range"}
-          right={
-            phase === "pick" ? (
-              <span className="flex gap-1">
-                {[0, 1].map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setRangeSide(s as 0 | 1)}
-                    aria-pressed={rangeSide === s}
-                    className={`px-2 rounded-chip ${rangeSide === s ? "bg-surface-2 text-ink" : "text-ink-3 hover:text-ink"}`}
-                  >
-                    {posNames[s]}
-                  </button>
-                ))}
-              </span>
-            ) : undefined
-          }
-        >
-          {cells.length > 0 ? (
-            <div className="h-full p-3">
-              <RangeGrid
-                cells={cells}
-                actions={gridActions}
-                focus={focus.focus}
-                pinned={focus.pinned}
-                onHover={focus.setHover}
-                onPin={focus.togglePin}
-              />
-            </div>
-          ) : (
-            <p className="p-4 text-[12px] text-ink-3">
-              No strategy to show here — use Back or pick another line.
-            </p>
-          )}
-        </Panel>
-
-        <div className="flex-1 min-w-[340px] grid grid-rows-[auto_1fr] gap-px min-h-0">
-          <Panel
-            title="Strategy"
-            right={
-              cells.length ? `${totalCombos.toFixed(0)} combos` : undefined
-            }
-          >
-            {cells.length > 0 ? (
-              <StrategyBook
-                actions={gridActions}
-                aggregate={aggregate}
-                totalCombos={totalCombos}
-              />
-            ) : (
-              <p className="px-3 py-3 text-[12px] text-ink-3">—</p>
-            )}
-          </Panel>
-          <Panel title="Hand">
-            <HandDetail cell={detail} actions={gridActions} />
-          </Panel>
-        </div>
-      </div>
+      {/* Main: grid | strategy + hand. Hover state lives inside StudyBody so
+          moving over the grid doesn't re-render the whole app. */}
+      <StudyBody
+        gridTitle={gridTitle || "Range"}
+        gridRight={
+          phase === "pick" ? (
+            <span className="flex gap-1">
+              {[0, 1].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setRangeSide(s as 0 | 1)}
+                  aria-pressed={rangeSide === s}
+                  className={`px-2 rounded-chip ${rangeSide === s ? "bg-surface-2 text-ink" : "text-ink-3 hover:text-ink"}`}
+                >
+                  {posNames[s]}
+                </button>
+              ))}
+            </span>
+          ) : undefined
+        }
+        cells={cells}
+        actions={gridActions}
+        aggregate={aggregate}
+        totalCombos={totalCombos}
+      />
 
       {/* Status bar */}
       <footer className="shrink-0 h-7 bg-surface-1 px-4 flex items-center gap-4 font-mono text-[10px] text-ink-3">
@@ -591,8 +555,72 @@ function TermButton({
 
 function Centered({ children }: { children: React.ReactNode }) {
   return (
-    <div className="h-[calc(100vh-2.75rem)] flex items-center justify-center text-[13px] text-ink-2">
+    <div className="h-[calc(100dvh-var(--header-h))] flex items-center justify-center text-[13px] text-ink-2">
       {children}
+    </div>
+  );
+}
+
+function StudyBody({
+  gridTitle,
+  gridRight,
+  cells,
+  actions,
+  aggregate,
+  totalCombos,
+}: {
+  gridTitle: string;
+  gridRight?: React.ReactNode;
+  cells: GridCell[];
+  actions: GridAction[];
+  aggregate: number[];
+  totalCombos: number;
+}) {
+  const focus = useFocusCell();
+  const detail = cells.find((c) => c.label === focus.focus);
+  return (
+    <div className="flex-1 min-h-0 flex gap-px">
+      <Panel
+        className="h-full aspect-square shrink-0 max-w-[68%]"
+        title={gridTitle}
+        right={gridRight}
+      >
+        {cells.length > 0 ? (
+          <div className="h-full p-3">
+            <RangeGrid
+              cells={cells}
+              actions={actions}
+              focus={focus.focus}
+              pinned={focus.pinned}
+              onHover={focus.setHover}
+              onPin={focus.togglePin}
+            />
+          </div>
+        ) : (
+          <p className="p-4 text-[12px] text-ink-3">
+            No strategy to show here — use Back or pick another line.
+          </p>
+        )}
+      </Panel>
+      <div className="flex-1 min-w-[340px] grid grid-rows-[auto_1fr] gap-px min-h-0">
+        <Panel
+          title="Strategy"
+          right={cells.length ? `${totalCombos.toFixed(0)} combos` : undefined}
+        >
+          {cells.length > 0 ? (
+            <StrategyBook
+              actions={actions}
+              aggregate={aggregate}
+              totalCombos={totalCombos}
+            />
+          ) : (
+            <p className="px-3 py-3 text-[12px] text-ink-3">—</p>
+          )}
+        </Panel>
+        <Panel title="Hand">
+          <HandDetail cell={detail} actions={actions} />
+        </Panel>
+      </div>
     </div>
   );
 }

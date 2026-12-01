@@ -9,9 +9,8 @@ The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app):
   - Preflop ranges for every position and line (open, 3-bet, squeeze, 4-bet, jam).
   - Solved flops from those ranges, hand by hand and combo by combo, with each
     solution's exact accuracy.
-- **Practice / Play** (`/trainer`, `/play`) and the **HU model** explorer (`/ranges`):
-  a heads-up 100bb strategy learned by Deep CFR (Brown et al. 2019), running in your
-  browser via ONNX.
+- **HU model** explorer (`/ranges`): the older heads-up 100bb strategy learned by Deep CFR
+  (Brown et al. 2019), running in your browser via ONNX.
 
 The UI follows a written design process. [`docs/design/`](docs/design/) holds the
 requirements, brief, information architecture, tokens, tasks and design reviews.

@@ -4,18 +4,14 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 /** Task-first navigation (docs/design/03-information-architecture.md). */
-const NAV = [
-  { name: "Study", href: "/study" },
-  { name: "Practice", href: "/trainer" },
-  { name: "Play", href: "/play" },
-] as const;
+const NAV = [{ name: "Study", href: "/study" }] as const;
 
 export default function Header() {
   const pathname = usePathname();
   const hu = pathname === "/ranges";
 
   return (
-    <header className="sticky top-0 z-50 h-11 border-b border-line bg-surface-1">
+    <header className="sticky top-0 z-50 h-[var(--header-h)] border-b border-line bg-surface-1">
       <div className="h-full px-4 flex items-center gap-6">
         <Link
           href="/"
