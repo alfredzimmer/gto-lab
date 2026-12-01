@@ -36,7 +36,7 @@ def _check_fresh():
 
 def solve(
     board: str,
-    ranges: tuple[np.ndarray, np.ndarray],
+    ranges: tuple[np.ndarray | str, np.ndarray | str],
     pot: float,
     stack: float,
     iterations: int,
@@ -44,9 +44,30 @@ def solve(
     report_every: int = 25,
     target_pct_pot: float | None = None,
     verbose: bool = False,
+    compress: bool = False,
+    isomorphism: bool = True,
+    locks: list[dict] | None = None,
+    node_details: bool = False,
+    rake_rate: float = 0.0,
+    rake_cap: float | None = None,
+    save_state: str | Path | None = None,
+    resume_state: str | Path | None = None,
 ) -> dict:
     """Solve a spot natively. Returns the parsed output JSON: exploitability
-    trace, EVs, hand lists and starting-street strategies."""
+    trace, EVs, hand lists and starting-street strategies.
+
+    `compress` stores regrets and strategy sums as 16-bit integers: half the
+    memory, slightly noisier early iterations, same convergence.
+    `isomorphism` solves each class of suit-isomorphic dealt cards once.
+    `locks`: [{"path": "x b5", "strategy": [[1326 weights] per action]}]
+    fixes a player's strategy at a starting-street node (combos whose
+    weights are all zero stay free).
+    `node_details` adds per-hand EV and equity for both players at every
+    starting-street node. `rake_rate`/`rake_cap`: rake on the called pot
+    (cap None = uncapped).
+    `save_state` writes a checkpoint (regrets and strategy sums) when the
+    run ends; `resume_state` continues from one of the same game, counting
+    iterations on from where it stopped."""
     if not available():
         raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
     _check_fresh()
@@ -54,19 +75,30 @@ def solve(
         "board": board,
         "pot": pot,
         "stack": stack,
-        "oop": [float(x) for x in ranges[0]],
-        "ip": [float(x) for x in ranges[1]],
+        # A range string is parsed by the native solver (same syntax as
+        # cards.parse_range, plus dash forms like QQ-99).
+        "oop": ranges[0] if isinstance(ranges[0], str) else [float(x) for x in ranges[0]],
+        "ip": ranges[1] if isinstance(ranges[1], str) else [float(x) for x in ranges[1]],
         "bet_tree": bet_tree if bet_tree is not None else json.loads(DEFAULT_TREE.read_text()),
         "iterations": iterations,
         "report_every": report_every,
         "target_pct_pot": target_pct_pot,
+        "compress": compress,
+        "isomorphism": isomorphism,
+        "locks": locks or [],
+        "node_details": node_details,
+        "rake_rate": rake_rate,
+        "rake_cap": rake_cap,
     }
     with tempfile.TemporaryDirectory() as d:
         spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"
         spec_path.write_text(json.dumps(spec))
-        proc = subprocess.run(
-            [str(BINARY), str(spec_path), str(out_path)], stderr=subprocess.PIPE, text=True
-        )
+        cmd = [str(BINARY), str(spec_path), str(out_path)]
+        if resume_state is not None:
+            cmd += ["--resume", str(resume_state)]
+        if save_state is not None:
+            cmd += ["--save", str(save_state)]
+        proc = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
         if verbose:
             print(proc.stderr, end="")
         if proc.returncode != 0:

@@ -70,7 +70,7 @@ def write_index(new: dict | None = None):
     path.write_text(json.dumps(entries, separators=(",", ":")))
 
 
-def solve(spot: dict, flop: str, iters: int, tree: dict) -> dict:
+def solve(spot: dict, flop: str, iters: int, tree: dict, compress: bool = False) -> dict:
     ranges = (
         to_combos(np.array(spot["ranges"]["oop"])),
         to_combos(np.array(spot["ranges"]["ip"])),
@@ -78,7 +78,7 @@ def solve(spot: dict, flop: str, iters: int, tree: dict) -> dict:
     t0 = time.time()
     res = native.solve(
         flop, ranges, spot["pot"], spot["stack"], iters, tree,
-        report_every=max(iters // 6, 1), verbose=True,
+        report_every=max(iters // 6, 1), verbose=True, compress=compress,
     )
     last = res["exploitability"][-1]
     hands = [[f"{card_str(COMBOS[c][0])}{card_str(COMBOS[c][1])}" for c in hs] for hs in res["hands"]]
@@ -122,6 +122,9 @@ def main():
         help="i/N: solve only every N-th flop starting at i, so N machines can split one batch",
     )
     ap.add_argument("--tree", default=str(LIBRARY_TREE), help="bet tree JSON")
+    ap.add_argument(
+        "--compress", action="store_true", help="16-bit solver storage: half the memory, for larger trees"
+    )
     args = ap.parse_args()
 
     if not args.flops and not args.subset:
@@ -157,7 +160,7 @@ def main():
             dst = existing.get(canon, OUT / sid / f"{canon}.json")
             existing[canon] = dst
             print(f"== {sid} on {canon}", flush=True)
-            data = solve(spot, canon, args.iters, tree)
+            data = solve(spot, canon, args.iters, tree, compress=args.compress)
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(json.dumps(data, separators=(",", ":")))
             write_index(data)
