@@ -1,11 +1,9 @@
 //! Bet tree config and public tree builder. A line-for-line port of
 //! `poker_solver/postflop/tree.py`: same legal actions, same labels, same
-//! paths, so the two solvers walk identical trees.
+//! starting-street paths, so the two solvers walk identical trees.
 
 use serde::Deserialize;
 use std::collections::HashMap;
-
-use crate::cards::card_str;
 
 const EPS: f64 = 1e-9;
 
@@ -47,6 +45,8 @@ pub enum Node {
         actions: Vec<String>,
         children: Vec<Node>,
         path: String,
+        /// Action history; only set on the starting street (empty after a
+        /// chance node) to save memory on large trees.
         /// Filled by the solver: [action][hand], row-major.
         regret: Vec<f32>,
         strat: Vec<f32>,
@@ -68,6 +68,7 @@ pub struct Builder<'a> {
     pub pot: f64,
     pub stack: f64,
     pub bt: &'a BetTree,
+    pub start_len: usize,
 }
 
 /// Python's f"{x:.2f}".rstrip("0").rstrip(".")
@@ -152,7 +153,14 @@ impl<'a> Builder<'a> {
 
     fn apply(&self, s: &State, label: &str, add: f64) -> Node {
         let (p, o) = (s.to_act, 1 - s.to_act);
-        let path = if s.path.is_empty() { label.to_string() } else { format!("{} {}", s.path, label) };
+        // Paths are only kept on the starting street (see Node::Decision).
+        let path = if s.board.len() != self.start_len {
+            String::new()
+        } else if s.path.is_empty() {
+            label.to_string()
+        } else {
+            format!("{} {}", s.path, label)
+        };
         if label == "f" {
             return Node::Terminal { showdown: false, folder: p, inv: s.inv, board: s.board.clone() };
         }
@@ -172,10 +180,10 @@ impl<'a> Builder<'a> {
                 path,
             });
         }
-        self.next_street(&s.board, inv, format!("{path} |"))
+        self.next_street(&s.board, inv)
     }
 
-    fn next_street(&self, board: &[u8], inv: [f64; 2], path: String) -> Node {
+    fn next_street(&self, board: &[u8], inv: [f64; 2]) -> Node {
         if board.len() == 5 {
             return Node::Terminal { showdown: true, folder: 0, inv, board: board.to_vec() };
         }
@@ -187,9 +195,8 @@ impl<'a> Builder<'a> {
             }
             let mut nb = board.to_vec();
             nb.push(card);
-            let cpath = format!("{} {}", path, card_str(card));
             let child = if all_in {
-                self.next_street(&nb, inv, format!("{cpath} |"))
+                self.next_street(&nb, inv)
             } else {
                 self.decision(State {
                     board: nb,
@@ -198,7 +205,7 @@ impl<'a> Builder<'a> {
                     to_act: 0,
                     n_bets: 0,
                     checked: false,
-                    path: cpath,
+                    path: String::new(),
                 })
             };
             children.push((card, child));

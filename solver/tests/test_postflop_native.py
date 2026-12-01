@@ -94,3 +94,20 @@ def test_native_turn_converges():
     rs = native.solve("Kh9d5c2s", ranges, 10, 45, 300, report_every=50, target_pct_pot=0.2)
     assert rs["exploitability"][-1]["pct_pot"] <= 0.2
     assert sum(rs["ev"]) == pytest.approx(0.0, abs=1e-3)
+
+
+def test_native_rejects_bad_input():
+    ranges = (parse_range(OOP), parse_range(IP))
+    with pytest.raises(RuntimeError, match="at least 1"):
+        native.solve("Kh9d5c2sJh", ranges, 10, 45, 0)
+    with pytest.raises(RuntimeError, match="turn"):
+        tree = json.loads(DEFAULT_TREE.read_text())
+        del tree["streets"]["turn"]
+        native.solve("Kh9d5c2s", ranges, 10, 45, 5, tree)
+
+
+def test_native_is_deterministic():
+    ranges = (parse_range(OOP), parse_range(IP))
+    a = native.solve("Kh9d5c2s", ranges, 10, 45, 20, report_every=20)
+    b = native.solve("Kh9d5c2s", ranges, 10, 45, 20, report_every=20)
+    assert a["nodes"] == b["nodes"] and a["ev"] == b["ev"]
