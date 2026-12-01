@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     template: "%s — GTO Lab",
   },
   description:
-    "Heads-up No-Limit Hold'em GTO trainer and range viewer, powered by a Deep CFR solver running in your browser",
+    "Study solved 6-max No-Limit Hold'em: preflop ranges for every position and flop strategies, combo by combo.",
 };
 
 export default function RootLayout({
@@ -29,7 +29,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" className="dark">
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >

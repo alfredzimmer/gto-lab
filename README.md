@@ -2,12 +2,18 @@
 
 Learn No-Limit Hold'em from an actual solver.
 
-The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app) has two sources:
+The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app):
 
-- `/preflop` (nav: **6-max**): solved 6-max 100bb preflop ranges for every position and
-  line (open, 3-bet, squeeze, 4-bet, jam), from the tabular preflop solver.
-- `/ranges`, `/trainer` and `/play`: a heads-up 100bb strategy learned by Deep CFR
-  (Brown et al. 2019), with inference running in your browser via ONNX.
+- **Study** (`/preflop`, `/postflop`): solved 6-max 100bb cash.
+  - Preflop ranges for every position and line (open, 3-bet, squeeze, 4-bet, jam).
+  - Solved flops from those ranges, hand by hand and combo by combo, with each
+    solution's exact accuracy.
+- **Practice / Play** (`/trainer`, `/play`) and the **HU model** explorer (`/ranges`):
+  a heads-up 100bb strategy learned by Deep CFR (Brown et al. 2019), running in your
+  browser via ONNX.
+
+The UI follows a written design process: [`docs/design/`](docs/design/) holds the
+requirements, brief, information architecture, tokens, tasks and design review.
 
 The solver is moving to a study-tool design: per-position 6-max preflop ranges, plus
 exact tabular CFR on each postflop spot with a small, fixed bet tree. Phases 0–3 of
@@ -58,6 +64,13 @@ from poker_solver.postflop.cards import parse_range
 
 result = native.solve("Kh9d5c", (parse_range("22+, A2s+"), parse_range("55+, ATs+")),
                       pot=6, stack=97, iterations=300, target_pct_pot=0.5)
+```
+
+### Build the flop library for `/postflop`
+
+```bash
+.venv/bin/python scripts/build_postflop_library.py --spots BTN-r2.5_BB-c \
+    --flops Kh7d2c Ah9s4d --iters 150   # ~8 min per flop on a 10-core laptop
 ```
 
 ### Solve 6-max preflop and export spots
