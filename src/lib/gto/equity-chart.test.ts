@@ -37,11 +37,15 @@ describe("equity curve", () => {
     expect(c.points.length).toBeLessThanOrEqual(102);
     expect(c.points[c.points.length - 1]).toMatchObject({ x: 1, hand: "999" });
     expect(c.avg).toBeCloseTo(0.4995, 3);
+    // hover lookups use every hand, not the downsampled points
+    expect(c.all).toHaveLength(n);
+    expect(pointAt(c, 0.5005)?.hand).toBe("500");
   });
 
   test("empty range", () => {
     const c = equityCurve([0], [0.5], [0]);
     expect(c.points).toEqual([]);
+    expect(c.all).toEqual([]);
     expect(pointAt(c, 0.5)).toBeNull();
   });
 });

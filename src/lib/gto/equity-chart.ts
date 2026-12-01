@@ -21,7 +21,10 @@ export interface CurvePoint {
 }
 
 export interface EquityCurve {
+  /** downsampled points, for drawing */
   points: CurvePoint[];
+  /** every hand, for exact hover lookups */
+  all: CurvePoint[];
   /** weighted average equity */
   avg: number;
   /** share of the range (by weight) at or above NUTS_EQUITY */
@@ -49,7 +52,8 @@ export function equityCurve(
   });
   rows.sort((a, b) => a.eq - b.eq); // weakest first
   const total = rows.reduce((s, r) => s + r.w, 0);
-  if (total <= 0) return { points: [], avg: Number.NaN, nuts: Number.NaN };
+  if (total <= 0)
+    return { points: [], all: [], avg: Number.NaN, nuts: Number.NaN };
   let cum = 0;
   let sum = 0;
   let nutsW = 0;
@@ -62,12 +66,12 @@ export function equityCurve(
   }
   const step = Math.max(1, Math.ceil(all.length / maxPoints));
   const points = all.filter((_, i) => i % step === 0 || i === all.length - 1);
-  return { points, avg: sum / total, nuts: nutsW / total };
+  return { points, all, avg: sum / total, nuts: nutsW / total };
 }
 
 /** The hand at share x of the range (weakest = 0, strongest = 1). */
 export function pointAt(curve: EquityCurve, x: number): CurvePoint | null {
-  const p = curve.points;
+  const p = curve.all;
   if (!p.length) return null;
   for (const pt of p) if (pt.x >= x) return pt;
   return p[p.length - 1];

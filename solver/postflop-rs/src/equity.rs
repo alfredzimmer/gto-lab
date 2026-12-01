@@ -37,11 +37,14 @@ fn accumulate(mine: &Hands, sm: &[(u32, u32)], opp: &Hands, so: &[(u32, u32)], n
         card[opp.c1[j] as usize] += w;
         card[opp.c2[j] as usize] += w;
     }
-    // identical combo (shares both cards): subtracted twice below, add back once
-    let same = |i: usize| -> f64 {
-        let c = mine.combo[i];
-        so.iter().find(|&&(_, j)| opp.combo[j as usize] == c).map_or(0.0, |&(_, j)| opp.w[j as usize] as f64)
-    };
+    // Identical combo (shares both cards) is subtracted twice below, so add
+    // it back once. O(1) lookup by combo index (live opponent hands only).
+    let mut by_combo = [0f64; 1326];
+    for &(_, j) in so {
+        let j = j as usize;
+        by_combo[opp.combo[j] as usize] = opp.w[j] as f64;
+    }
+    let same = |i: usize| -> f64 { by_combo[mine.combo[i] as usize] };
     let mut lower = vec![0f64; sm.len()];
     let (mut run, mut rc) = (0f64, [0f64; 52]);
     let mut j = 0;

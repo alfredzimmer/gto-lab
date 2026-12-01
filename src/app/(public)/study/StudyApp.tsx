@@ -299,7 +299,14 @@ export default function StudyApp() {
   } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: cur and sReach are captured with equityKey, which encodes the line
   useEffect(() => {
-    if (!equityKey || !cur || !sReach) return;
+    if (!equityKey) return;
+    if (!cur || !sReach) {
+      setEquity({
+        key: equityKey,
+        error: "no ranges at this point of the line",
+      });
+      return;
+    }
     const weights = ([0, 1] as const).map((p) => {
       const w = new Array(1326).fill(0);
       cur.sol.sol.hands[p].forEach((h, i) => {
@@ -324,10 +331,10 @@ export default function StudyApp() {
         ) as [EquityCurve, EquityCurve];
         setEquity({ key: equityKey, curves });
       })
-      .catch(
-        (e) =>
-          !stale && setEquity({ key: equityKey, error: (e as Error).message }),
-      );
+      .catch((e) => {
+        if (stale || e instanceof SolveCancelled) return;
+        setEquity({ key: equityKey, error: (e as Error).message });
+      });
     return () => {
       stale = true;
     };
@@ -878,19 +885,23 @@ export default function StudyApp() {
         aggregate={aggregate}
         totalCombos={totalCombos}
         equity={
-          equityKey && equity?.key === equityKey
-            ? equity.curves
-              ? {
-                  series: equity.curves.map((curve, p) => ({
-                    name: posNames[p],
-                    color: EQ_COLORS[p],
-                    curve,
-                  })),
-                }
-              : { error: equity.error }
-            : equityKey
-              ? {}
-              : null
+          solving
+            ? {
+                waiting: `Waiting for the ${solving.street.toLowerCase()} re-solve…`,
+              }
+            : equityKey && equity?.key === equityKey
+              ? equity.curves
+                ? {
+                    series: equity.curves.map((curve, p) => ({
+                      name: posNames[p],
+                      color: EQ_COLORS[p],
+                      curve,
+                    })),
+                  }
+                : { error: equity.error }
+              : equityKey
+                ? {}
+                : null
         }
       />
 
@@ -930,11 +941,16 @@ function StudyBody({
   actions: GridAction[];
   aggregate: number[];
   totalCombos: number;
-  /** null: no board yet (preflop); {}: computing; else series or error */
-  equity: { series?: EquitySeries[]; error?: string } | null;
+  /** null: no board yet (preflop); {}: computing; else series, error or a wait note */
+  equity: { series?: EquitySeries[]; error?: string; waiting?: string } | null;
 }) {
   const focus = useFocusCell();
   const [hoverAction, setHoverAction] = useState<number | null>(null);
+  // A new node remounts the rows (no mouseleave/blur fires), and touch taps
+  // never send mouseleave: clear the filter whenever the actions change.
+  const actionKey = actions.map((a) => a.token).join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset keyed on the action set
+  useEffect(() => setHoverAction(null), [actionKey]);
   const active =
     hoverAction !== null && hoverAction < actions.length ? hoverAction : null;
   const detail = cells.find((c) => c.label === focus.focus);
@@ -1003,6 +1019,8 @@ function StudyBody({
             <p className="px-3 py-3 text-[12px] text-ink-3">
               Equity curves appear once a board is dealt.
             </p>
+          ) : equity.waiting ? (
+            <p className="px-3 py-3 text-[12px] text-ink-3">{equity.waiting}</p>
           ) : equity.error ? (
             <p className="px-3 py-3 text-[12px] text-warn">
               Couldn&apos;t compute equity: {equity.error}

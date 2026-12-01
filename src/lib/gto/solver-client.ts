@@ -84,28 +84,45 @@ export interface EquityOutput {
 }
 
 let equityWorker: Worker | null = null;
+let equityPending: ((e: Error) => void) | null = null;
 let equityId = 1_000_000;
 
-/** Each player's per-hand equity vs the other's weighted range on `board`. */
+/**
+ * Each player's per-hand equity vs the other's weighted range on `board`.
+ * A new request supersedes one still running (its worker is terminated and
+ * its promise rejects with SolveCancelled), so stale work never delays the
+ * current line.
+ */
 export function rangeEquityInBrowser(spec: {
   board: string;
   oop: number[];
   ip: number[];
 }): Promise<EquityOutput> {
+  if (equityPending) {
+    equityPending(new SolveCancelled());
+    equityPending = null;
+    equityWorker?.terminate();
+    equityWorker = null;
+  }
   equityWorker ??= new Worker(new URL("./solver.worker.ts", import.meta.url), {
     type: "module",
   });
   const w = equityWorker;
   const id = equityId++;
   return new Promise((resolve, reject) => {
-    const onMessage = (e: MessageEvent) => {
+    equityPending = reject;
+    w.onmessage = (e: MessageEvent) => {
       if (e.data.id !== id) return;
-      w.removeEventListener("message", onMessage);
+      equityPending = null;
       if (e.data.type === "done")
         resolve(JSON.parse(e.data.output) as EquityOutput);
       else reject(new Error(e.data.message));
     };
-    w.addEventListener("message", onMessage);
+    w.onerror = (e) => {
+      equityPending = null;
+      equityWorker = null; // don't reuse a broken worker
+      reject(new Error(e.message || "equity worker failed"));
+    };
     w.postMessage({ id, spec, kind: "equity" });
   });
 }
