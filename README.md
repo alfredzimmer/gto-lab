@@ -1,56 +1,93 @@
 # GTO Lab
 
-Learn heads-up No-Limit Hold'em from an actual solver. Every frequency shown in the app comes from a Deep CFR (Brown et al. 2019) self-play run, and inference happens entirely in your browser via ONNX.
+Learn No-Limit Hold'em from an actual solver.
 
-## Getting Started
+The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app) currently serves a
+heads-up 100bb strategy learned by Deep CFR (Brown et al. 2019). Inference runs entirely in
+your browser via ONNX. The `/ranges`, `/trainer` and `/play` pages all read from that model.
+
+The solver is moving to a study-tool design: per-position 6-max preflop ranges, plus
+exact tabular CFR on each postflop spot with a small, fixed bet tree. Phases 0–3 of
+[`ROADMAP.md`](ROADMAP.md) are built (bet tree, postflop solver, native port, preflop solver).
+Next is precomputing a spot library and wiring it into the app.
+
+## Getting started
 
 ```bash
 pnpm install
 pnpm dev
 ```
 
-The app expects a trained strategy model at `public/models/holdem_strategy.onnx` (one is
-committed after training; see below to retrain).
+The app loads the committed model at `public/models/holdem_strategy.onnx`.
 
-## Roadmap
+## What's in `solver/`
 
-See [`ROADMAP.md`](ROADMAP.md): per-position spots solved with tabular CFR on a small bet tree.
+| Path | What it is |
+|---|---|
+| `poker_solver/postflop/` | Range-vs-range postflop solver: Discounted CFR with exact best response. Bet tree in `bet_tree.json`. numpy reference implementation. |
+| `postflop-rs/` | Native Rust port of the postflop solver (same algorithm, parity-tested). Needed for flop-sized trees. Also builds `equity169`, the preflop equity table tool. |
+| `poker_solver/preflop/` | 6-max preflop solver over the 169 hand classes. Exports ranges for every heads-up postflop spot (`preflop_6max.json`). |
+| `poker_solver/cfr/`, `games/`, `eval/` | Deep CFR, tabular CFR and exploitability for the shipped heads-up model, with Kuhn, Leduc and micro-Hold'em validation games. |
 
-## The solver (`solver/`)
+How each piece is validated, with measured numbers: [`solver/VERIFICATION.md`](solver/VERIFICATION.md).
 
-The GTO strategy is trained by an external-sampling Deep CFR
-implementation whose correctness is gated on classical benchmarks before
-the real game:
-
-1. Tabular CFR + exact best-response exploitability, validated against
-   the closed-form Kuhn poker equilibrium (game value −1/18, the 1/3
-   bluff/call frequencies).
-2. The same machinery validated on Leduc hold'em (exploitability → 0).
-3. Deep CFR validated against those tabular ground truths on both games.
-4. Only then trained on the target: heads-up NLHE, 100bb, 4 streets,
-   discretized bet sizes (½-pot, pot, all-in; 3 raises/street cap).
-5. The trained strategy is probed with Local Best Response (a
-   lower bound on exploitability) — `scripts/lbr_eval.py`.
-
-The TypeScript game engine and feature encoder used by the browser are
-parity-tested against the Python training engine on generated test
-vectors (`src/lib/gto/parity-vectors.json`), so the network always sees
-inputs encoded exactly as during training.
+### Setup
 
 ```bash
 cd solver
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m pytest tests/            # full validation gate
-.venv/bin/python scripts/train_holdem.py --out runs/holdem_v1
-.venv/bin/python scripts/lbr_eval.py runs/holdem_v1/checkpoint.pt
-.venv/bin/python scripts/export_onnx.py runs/holdem_v1/checkpoint.pt \
+cargo build --release --manifest-path postflop-rs/Cargo.toml   # native solver
+```
+
+### Solve a postflop spot
+
+```bash
+# numpy reference: fine for river and turn spots
+.venv/bin/python scripts/solve_spot.py --board Kh9d5c2s --pot 10 --stack 45 \
+    --oop "22+, ATs+, KQo" --ip "66+, AJs+, AQo+" --iters 300
+```
+
+For flops, use the native solver from Python:
+
+```python
+from poker_solver.postflop import native
+from poker_solver.postflop.cards import parse_range
+
+result = native.solve("Kh9d5c", (parse_range("22+, A2s+"), parse_range("55+, ATs+")),
+                      pot=6, stack=97, iterations=300, target_pct_pot=0.5)
+```
+
+### Solve 6-max preflop and export spots
+
+```bash
+.venv/bin/python scripts/solve_preflop.py --iters 2000 \
+    --out poker_solver/preflop/preflop_6max.json
+```
+
+Each exported spot (for example `BTN-r2.5_BB-c`, a single-raised pot from a button open and big blind call)
+carries both ranges, the pot and the stack. `poker_solver.preflop.classes.to_combos` turns
+a range into the 1326 combo weights the postflop solver takes.
+
+### Retrain the shipped heads-up model
+
+```bash
+.venv/bin/python scripts/train_holdem.py --out runs/holdem_vN
+.venv/bin/python scripts/lbr_eval.py runs/holdem_vN/checkpoint.pt
+.venv/bin/python scripts/export_onnx.py runs/holdem_vN/checkpoint.pt \
     --out ../public/models/holdem_strategy.onnx
 ```
 
+That model's abstraction is heads-up 100bb over 4 streets, with bets of ½-pot, pot, 2× pot and all-in and
+at most 3 bets or raises per street. The TypeScript engine and feature encoder in `src/lib/gto/` are
+parity-tested against the Python training engine, using `src/lib/gto/parity-vectors*.json`.
+
 ## Testing
 
-- App: `pnpm test` (includes the TS/Python parity suite)
-- Solver: `cd solver && .venv/bin/python -m pytest tests/`
+- App: `pnpm test` (includes the TS/Python parity suite) and `pnpm run check:onnx`.
+- Solver: `cd solver && .venv/bin/python -m pytest tests/`. The native parity tests are
+  skipped unless `postflop-rs` has been built. They refuse a binary older than its sources,
+  so re-run `cargo build --release` after editing or switching branches.
+- CI (`.github/workflows/test.yml`) builds the native solver and runs both suites.
 
 ## License
 
