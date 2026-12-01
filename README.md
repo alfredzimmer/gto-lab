@@ -2,9 +2,12 @@
 
 Learn No-Limit Hold'em from an actual solver.
 
-The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app) currently serves a
-heads-up 100bb strategy learned by Deep CFR (Brown et al. 2019). Inference runs entirely in
-your browser via ONNX. The `/ranges`, `/trainer` and `/play` pages all read from that model.
+The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app) has two sources:
+
+- `/preflop` (nav: **6-max**): solved 6-max 100bb preflop ranges for every position and
+  line (open, 3-bet, squeeze, 4-bet, jam), from the tabular preflop solver.
+- `/ranges`, `/trainer` and `/play`: a heads-up 100bb strategy learned by Deep CFR
+  (Brown et al. 2019), with inference running in your browser via ONNX.
 
 The solver is moving to a study-tool design: per-position 6-max preflop ranges, plus
 exact tabular CFR on each postflop spot with a small, fixed bet tree. Phases 0–3 of
@@ -63,6 +66,9 @@ result = native.solve("Kh9d5c", (parse_range("22+, A2s+"), parse_range("55+, ATs
 .venv/bin/python scripts/solve_preflop.py --iters 2000 \
     --out poker_solver/preflop/preflop_6max.json
 ```
+
+To update the `/preflop` page after a re-solve:
+`.venv/bin/python scripts/export_preflop_web.py` (writes `public/data/preflop-6max.json`).
 
 Each exported spot (for example `BTN-r2.5_BB-c`, a single-raised pot from a button open and big blind call)
 carries both ranges, the pot and the stack. `poker_solver.preflop.classes.to_combos` turns

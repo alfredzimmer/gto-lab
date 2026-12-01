@@ -121,7 +121,7 @@ class PostflopSolver:
         self.board = tuple(board)
         self.pot = pot
         self.stack = stack
-        self.bet_tree = bet_tree or BetTree.load()
+        self.bet_tree = bet_tree if bet_tree is not None else BetTree.load()
         self.hands = (
             Hands.from_weights(ranges[0], board),
             Hands.from_weights(ranges[1], board),

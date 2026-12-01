@@ -170,6 +170,3 @@ class PreflopSolver:
 
         go(self.root, [np.ones(169) for _ in range(self.n)])
         return out
-
-    def reach_at(self, node) -> list[np.ndarray]:
-        return self.reaches()[id(node)]
