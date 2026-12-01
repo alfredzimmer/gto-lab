@@ -8,6 +8,7 @@
  */
 
 import { useState } from "react";
+import { type EquityCurve, pointAt } from "@/lib/gto/equity-chart";
 
 /* ---------- primitives ---------- */
 
@@ -336,26 +337,39 @@ export function StrategyBook({
   actions,
   aggregate,
   totalCombos,
+  hovered,
+  onHover,
 }: {
   actions: GridAction[];
   aggregate: number[];
   totalCombos: number;
+  /** index of the action being hovered (filters the grid) */
+  hovered?: number | null;
+  onHover?: (index: number | null) => void;
 }) {
   return (
-    <div className="text-[12px]">
+    <div className="text-[12px]" onMouseLeave={() => onHover?.(null)}>
       <div className="grid grid-cols-[1fr_64px_64px] px-3 h-7 items-center border-b border-line">
         <Label>Action</Label>
         <Label className="text-right">Freq</Label>
         <Label className="text-right">Combos</Label>
       </div>
       {actions.map((a, i) => (
-        <div
+        <button
           key={a.token}
-          className="relative grid grid-cols-[1fr_64px_64px] px-3 h-7 items-center"
+          type="button"
+          onMouseEnter={() => onHover?.(i)}
+          onFocus={() => onHover?.(i)}
+          onBlur={() => onHover?.(null)}
+          title={`Hover to see which hands ${a.name.toLowerCase()}`}
+          aria-label={`${a.name}: ${(aggregate[i] * 100).toFixed(1)}%, ${(aggregate[i] * totalCombos).toFixed(1)} combos. Shows which hands take it.`}
+          className={`relative w-full grid grid-cols-[1fr_64px_64px] px-3 h-7 items-center text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+            hovered === i ? "bg-surface-2" : ""
+          }`}
         >
           <span
             aria-hidden
-            className="absolute inset-y-0.5 left-0 opacity-25"
+            className={`absolute inset-y-0.5 left-0 ${hovered === i ? "opacity-50" : "opacity-25"}`}
             style={{ width: `${aggregate[i] * 100}%`, background: a.color }}
           />
           <span className="relative flex items-center gap-1.5 font-medium text-ink">
@@ -368,8 +382,75 @@ export function StrategyBook({
           <span className="relative text-right font-mono tabular-nums text-ink-2">
             {(aggregate[i] * totalCombos).toFixed(1)}
           </span>
-        </div>
+        </button>
       ))}
+    </div>
+  );
+}
+
+/** Hands taking one action, most often first (shown while an action is hovered). */
+export function ActionHands({
+  cells,
+  action,
+  index,
+  limit = 18,
+}: {
+  cells: GridCell[];
+  action: GridAction;
+  index: number;
+  limit?: number;
+}) {
+  const rows = cells
+    .filter((c) => c.probs && c.probs[index] > 0.005)
+    .map((c) => ({
+      label: c.label,
+      freq: c.probs?.[index] ?? 0,
+      share: (c.probs?.[index] ?? 0) * c.weight,
+    }))
+    .sort((a, b) => b.freq - a.freq || b.share - a.share)
+    .slice(0, limit);
+  return (
+    <div className="flex flex-col min-h-0 h-full">
+      <div className="px-3 py-2 border-b border-line flex items-center gap-1.5 text-[12px] text-ink">
+        <Swatch color={action.color} />
+        Hands that{" "}
+        <span className="font-semibold">{action.name.toLowerCase()}</span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="px-3 py-3 text-[12px] text-ink-3">
+          No hand takes this action.
+        </p>
+      ) : (
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <div className="grid grid-cols-[56px_1fr_52px] px-3 h-7 items-center sticky top-0 bg-surface-1 border-b border-line">
+            <Label>Hand</Label>
+            <Label>How often</Label>
+            <span />
+          </div>
+          {rows.map((r) => (
+            <div
+              key={r.label}
+              className="grid grid-cols-[56px_1fr_52px] gap-2 px-3 h-7 items-center"
+            >
+              <span className="font-mono text-[12px] font-semibold text-ink">
+                {r.label}
+              </span>
+              <span className="h-1.5 rounded-full bg-surface-2 overflow-hidden">
+                <span
+                  className="block h-full"
+                  style={{
+                    width: `${r.freq * 100}%`,
+                    background: action.color,
+                  }}
+                />
+              </span>
+              <span className="text-right font-mono text-[11px] tabular-nums text-ink-2">
+                {(r.freq * 100).toFixed(0)}%
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -484,4 +565,284 @@ export function useFocusCell() {
     setHover,
     togglePin: (l: string) => setPinned((p) => (p === l ? null : l)),
   };
+}
+
+const PICK_RANKS = "AKQJT98765432";
+const PICK_SUITS = ["s", "h", "d", "c"];
+
+/** 4×13 card picker; cards in `dead` are disabled. */
+export function CardPicker({
+  dead,
+  selected,
+  onPick,
+}: {
+  dead: Set<string>;
+  /** cards picked so far (multi-card picks, e.g. a flop) */
+  selected?: Set<string>;
+  onPick: (card: string) => void;
+}) {
+  return (
+    <div
+      className="grid gap-0.5"
+      style={{ gridTemplateColumns: "repeat(13, minmax(0, 1fr))" }}
+    >
+      {PICK_SUITS.map((s) =>
+        [...PICK_RANKS].map((r) => {
+          const card = r + s;
+          const off = dead.has(card);
+          return (
+            <button
+              key={card}
+              type="button"
+              disabled={off}
+              onClick={() => onPick(card)}
+              aria-label={`Deal ${card}`}
+              aria-pressed={selected ? selected.has(card) : undefined}
+              className={`rounded-chip outline-none ${selected?.has(card) ? "ring-2 ring-accent" : ""} focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-20 disabled:pointer-events-none hover:brightness-125`}
+            >
+              <CardChip card={card} size="sm" />
+            </button>
+          );
+        }),
+      )}
+    </div>
+  );
+}
+
+/** Progress of an in-browser re-solve toward its target exploitability. */
+export function SolveProgressBar({
+  street,
+  iteration,
+  pctPot,
+  target,
+}: {
+  street: string;
+  iteration: number;
+  pctPot: number | null;
+  target: number;
+}) {
+  // Exploitability falls roughly like 1/t; show progress on a log scale
+  // from 20% pot down to the target.
+  // Readings can hit 0 (or a hair below from float rounding): treat as done.
+  const frac =
+    pctPot === null
+      ? 0
+      : pctPot <= target
+        ? 1
+        : Math.min(
+            1,
+            Math.max(0, Math.log(20 / pctPot) / Math.log(20 / target)),
+          );
+  return (
+    <div className="min-w-[240px]">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
+          Solving {street}
+        </span>
+        <span className="font-mono text-[11px] text-ink-2 tabular-nums">
+          it {iteration}
+          {pctPot !== null && ` · ${pctPot.toFixed(2)}% pot`}
+        </span>
+      </div>
+      <div className="mt-2 h-1 rounded-full bg-surface-1 overflow-hidden">
+        <div
+          className="h-full bg-accent transition-[width] duration-300"
+          style={{ width: `${frac * 100}%` }}
+        />
+      </div>
+      <p className="mt-1.5 text-[11px] text-ink-3">
+        Re-solving in your browser to {target}% pot exploitability.
+      </p>
+    </div>
+  );
+}
+
+/* ---------- equity distribution chart ---------- */
+
+export interface EquitySeries {
+  name: string;
+  color: string;
+  curve: EquityCurve;
+}
+
+const EQ_W = 360;
+const EQ_H = 150;
+const EQ_PAD = { l: 30, r: 8, t: 8, b: 18 };
+
+/**
+ * Two equity distribution curves (one per player): each range's hands sorted
+ * weakest (left) to strongest (right), x = share of range, y = equity vs the
+ * other range. Higher curve = range advantage; a higher right end = nuts
+ * advantage. The crosshair tooltip names each player's hand at that point.
+ */
+export function EquityChart({ series }: { series: EquitySeries[] }) {
+  const [hoverX, setHoverX] = useState<number | null>(null);
+  const iw = EQ_W - EQ_PAD.l - EQ_PAD.r;
+  const ih = EQ_H - EQ_PAD.t - EQ_PAD.b;
+  const sx = (x: number) => EQ_PAD.l + x * iw;
+  const sy = (y: number) => EQ_PAD.t + (1 - y) * ih;
+  const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+
+  return (
+    <div className="px-3 pb-2">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 py-2">
+        {series.map((s) => (
+          <span
+            key={s.name}
+            className="flex items-center gap-1.5 text-[11px] text-ink-2"
+          >
+            <span
+              aria-hidden
+              className="w-3 h-0.5 rounded-full"
+              style={{ background: s.color }}
+            />
+            <span className="font-semibold text-ink">{s.name}</span>
+            <span className="font-mono tabular-nums">
+              avg {pct(s.curve.avg)}
+            </span>
+            <span className="font-mono tabular-nums text-ink-3">
+              · nuts {pct(s.curve.nuts)}
+            </span>
+          </span>
+        ))}
+      </div>
+      <div className="relative">
+        <svg
+          viewBox={`0 0 ${EQ_W} ${EQ_H}`}
+          className="w-full h-auto select-none"
+          role="img"
+          aria-label={`Equity distribution. ${series
+            .map(
+              (s) =>
+                `${s.name}: average ${pct(s.curve.avg)}, ${pct(s.curve.nuts)} of range above 80%`,
+            )
+            .join("; ")}.`}
+          onMouseMove={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            const x = ((e.clientX - r.left) / r.width) * EQ_W;
+            setHoverX(Math.min(1, Math.max(0, (x - EQ_PAD.l) / iw)));
+          }}
+          onMouseLeave={() => setHoverX(null)}
+        >
+          {/* recessive grid + axes */}
+          {[0, 0.25, 0.5, 0.75, 1].map((y) => (
+            <g key={y}>
+              <line
+                x1={EQ_PAD.l}
+                x2={EQ_W - EQ_PAD.r}
+                y1={sy(y)}
+                y2={sy(y)}
+                stroke="var(--color-line)"
+                strokeDasharray={y === 0.5 ? "3 3" : undefined}
+              />
+              <text
+                x={EQ_PAD.l - 4}
+                y={sy(y) + 3}
+                textAnchor="end"
+                fontSize="8"
+                fill="var(--color-ink-3)"
+              >
+                {y * 100}%
+              </text>
+            </g>
+          ))}
+          {[0, 0.5, 1].map((x) => (
+            <text
+              key={x}
+              x={sx(x)}
+              y={EQ_H - 5}
+              textAnchor={x === 0 ? "start" : x === 1 ? "end" : "middle"}
+              fontSize="8"
+              fill="var(--color-ink-3)"
+            >
+              {x === 0 ? "weakest" : x === 1 ? "strongest" : "50% of range"}
+            </text>
+          ))}
+          {series.map((s) => (
+            <polyline
+              key={s.name}
+              fill="none"
+              stroke={s.color}
+              strokeWidth="2"
+              strokeLinejoin="round"
+              points={s.curve.points
+                .map((pt) => `${sx(pt.x)},${sy(pt.y)}`)
+                .join(" ")}
+            />
+          ))}
+          {hoverX !== null && (
+            <g>
+              <line
+                x1={sx(hoverX)}
+                x2={sx(hoverX)}
+                y1={EQ_PAD.t}
+                y2={EQ_PAD.t + ih}
+                stroke="var(--color-ink-3)"
+              />
+              {series.map((s) => {
+                const pt = pointAt(s.curve, hoverX);
+                return pt ? (
+                  <circle
+                    key={s.name}
+                    cx={sx(pt.x)}
+                    cy={sy(pt.y)}
+                    r="3.5"
+                    fill={s.color}
+                    stroke="var(--color-surface-1)"
+                    strokeWidth="2"
+                  />
+                ) : null;
+              })}
+            </g>
+          )}
+        </svg>
+        {hoverX !== null && (
+          <div
+            className="pointer-events-none absolute top-1 rounded-chip border border-line-strong bg-surface-2 px-2 py-1 text-[11px] shadow-lg"
+            style={
+              // anchor to the crosshair, which sits inside the plot padding
+              hoverX > 0.6
+                ? { right: `${(1 - sx(hoverX) / EQ_W) * 100}%` }
+                : { left: `${(sx(hoverX) / EQ_W) * 100}%` }
+            }
+          >
+            <div className="text-ink-3 font-mono">
+              stronger than {(hoverX * 100).toFixed(0)}% of range
+            </div>
+            {series.map((s) => (
+              <div key={s.name} className="flex items-center gap-1.5">
+                <span
+                  aria-hidden
+                  className="w-2 h-0.5"
+                  style={{ background: s.color }}
+                />
+                <span className="text-ink">{s.name}</span>
+                {(() => {
+                  const pt = pointAt(s.curve, hoverX);
+                  return pt ? (
+                    <>
+                      <span className="font-mono font-semibold text-ink">
+                        {prettyHand(pt.hand)}
+                      </span>
+                      <span className="font-mono tabular-nums text-ink-2">
+                        {pct(pt.y)}
+                      </span>
+                    </>
+                  ) : null;
+                })()}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** "8s5s" -> "8♠5♠" (glyphs from the shared SUIT table). */
+function prettyHand(h: string): string {
+  return h.replace(
+    /([2-9TJQKA])([shdc])/g,
+    (_, r: string, su: string) => r + (SUIT[su]?.glyph ?? su),
+  );
 }

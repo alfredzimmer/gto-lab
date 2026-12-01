@@ -27,6 +27,14 @@ from poker_solver.postflop import native  # noqa: E402
 from poker_solver.postflop.cards import COMBOS, card_str, parse_board  # noqa: E402
 from poker_solver.preflop.classes import to_combos  # noqa: E402
 
+sys.path.insert(0, str(ROOT / "scripts"))
+from flop_subset import canonical, spell  # noqa: E402
+
+
+def canon_name(flop: str) -> str:
+    """Canonical spelling (suit relabelling), shared with src/lib/gto/flops.ts."""
+    return spell(canonical([(c % 13, c // 13) for c in parse_board(flop)]))
+
 PREFLOP = ROOT / "poker_solver/preflop/preflop_6max.json"
 LIBRARY_TREE = ROOT / "poker_solver/postflop/library_tree.json"
 OUT = ROOT.parent / "public/data/postflop"
@@ -100,23 +108,54 @@ def solve(spot: dict, flop: str, iters: int, tree: dict) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--spots", nargs="+", required=True)
-    ap.add_argument("--flops", nargs="+", required=True)
+    ap.add_argument("--flops", nargs="+", help="flops to solve")
+    ap.add_argument(
+        "--subset",
+        type=int,
+        help="solve the first N flops of the representative subset in public/data/postflop/flops.json",
+    )
     ap.add_argument("--iters", type=int, default=150)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument(
+        "--shard",
+        default="0/1",
+        help="i/N: solve only every N-th flop starting at i, so N machines can split one batch",
+    )
     ap.add_argument("--tree", default=str(LIBRARY_TREE), help="bet tree JSON")
     args = ap.parse_args()
 
+    if not args.flops and not args.subset:
+        ap.error("give --flops or --subset")
+    flops = list(args.flops or [])
+    if args.subset:
+        flops += json.loads((OUT / "flops.json").read_text())["subset"][: args.subset]
+    try:
+        shard_i, shard_n = (int(x) for x in args.shard.split("/"))
+    except ValueError:
+        ap.error("--shard must look like i/N, e.g. 0/4")
+    if not 0 <= shard_i < shard_n:
+        ap.error("--shard must be i/N with 0 <= i < N")
+    # De-duplicate by suit class *before* sharding, so two isomorphic flops
+    # can't land on different machines and be solved twice.
+    unique = list(dict.fromkeys(canon_name(f) for f in flops))
+    flops = unique[shard_i::shard_n]
     spots = {s["id"]: s for s in json.loads(PREFLOP.read_text())["spots"]}
     tree = json.loads(Path(args.tree).read_text())
     write_index()  # also repairs a missing or stale index when nothing new is solved
     for sid in args.spots:
         spot = spots[sid]
-        for flop in args.flops:
-            canon = "".join(card_str(c) for c in parse_board(flop))
-            dst = OUT / sid / f"{canon}.json"
-            if dst.exists() and not args.force:
-                print(f"skip {sid} {canon} (exists)")
+        # Suit-isomorphic flops share a strategy: skip classes already solved,
+        # whatever spelling their file uses.
+        existing = {canon_name(f.stem): f for f in (OUT / sid).glob("*.json")}
+        for flop in flops:
+            canon = canon_name(flop)
+            if canon in existing and not args.force:
+                print(f"skip {sid} {canon} (class already solved)")
                 continue
+            # --force overwrites the class's existing file (whatever its
+            # spelling) instead of adding a second file for the same class.
+            dst = existing.get(canon, OUT / sid / f"{canon}.json")
+            existing[canon] = dst
             print(f"== {sid} on {canon}", flush=True)
             data = solve(spot, canon, args.iters, tree)
             dst.parent.mkdir(parents=True, exist_ok=True)

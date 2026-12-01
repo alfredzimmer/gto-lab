@@ -263,8 +263,11 @@ function availableCombos(board: string[]): number[] {
   return out;
 }
 
-export function boardCards(flop: string): string[] {
-  return [flop.slice(0, 2), flop.slice(2, 4), flop.slice(4, 6)];
+/** "Kh7d2c" (or a 4- or 5-card board) -> ["Kh", "7d", "2c", ...]. */
+export function boardCards(board: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i + 1 < board.length; i += 2) out.push(board.slice(i, i + 2));
+  return out;
 }
 
 export interface PostflopGrid {

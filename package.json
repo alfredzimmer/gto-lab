@@ -12,7 +12,8 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "check:onnx": "node scripts/check-onnx-runtime.mjs",
-    "prepare": "node scripts/copy-ort-wasm.mjs"
+    "prepare": "node scripts/copy-ort-wasm.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs"
   },
   "dependencies": {
     "next": "16.0.7",
