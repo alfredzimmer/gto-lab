@@ -1,0 +1,215 @@
+//! Bet tree config and public tree builder. A line-for-line port of
+//! `poker_solver/postflop/tree.py`: same legal actions, same labels, same
+//! starting-street paths, so the two solvers walk identical trees.
+
+use serde::Deserialize;
+use std::collections::HashMap;
+
+const EPS: f64 = 1e-9;
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct StreetSizes {
+    pub bets: Vec<f64>,
+    pub raises: Vec<f64>,
+    #[serde(default)]
+    pub bet_all_in: bool,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct BetTree {
+    pub streets: HashMap<String, StreetSizes>,
+    pub max_raises: u32,
+}
+
+fn street_name(board_len: usize) -> &'static str {
+    match board_len {
+        3 => "flop",
+        4 => "turn",
+        _ => "river",
+    }
+}
+
+pub enum Node {
+    Terminal {
+        showdown: bool,
+        folder: usize,
+        inv: [f64; 2],
+        board: Vec<u8>,
+    },
+    Chance {
+        board_len: usize,
+        children: Vec<(u8, Node)>,
+    },
+    Decision {
+        player: usize,
+        actions: Vec<String>,
+        children: Vec<Node>,
+        path: String,
+        /// Action history; only set on the starting street (empty after a
+        /// chance node) to save memory on large trees.
+        /// Filled by the solver: [action][hand], row-major.
+        regret: Vec<f32>,
+        strat: Vec<f32>,
+    },
+}
+
+#[derive(Clone)]
+struct State {
+    board: Vec<u8>,
+    inv: [f64; 2],
+    street_inv: [f64; 2],
+    to_act: usize,
+    n_bets: u32,
+    checked: bool,
+    path: String,
+}
+
+pub struct Builder<'a> {
+    pub pot: f64,
+    pub stack: f64,
+    pub bt: &'a BetTree,
+    pub start_len: usize,
+}
+
+/// Python's f"{x:.2f}".rstrip("0").rstrip(".")
+fn fmt(x: f64) -> String {
+    let s = format!("{x:.2}");
+    let s = s.trim_end_matches('0');
+    s.trim_end_matches('.').to_string()
+}
+
+impl<'a> Builder<'a> {
+    pub fn build(&self, board: &[u8]) -> Node {
+        self.decision(State {
+            board: board.to_vec(),
+            inv: [0.0; 2],
+            street_inv: [0.0; 2],
+            to_act: 0,
+            n_bets: 0,
+            checked: false,
+            path: String::new(),
+        })
+    }
+
+    fn actions(&self, s: &State) -> Vec<(String, f64)> {
+        let (p, o) = (s.to_act, 1 - s.to_act);
+        let sizes = &self.bt.streets[street_name(s.board.len())];
+        let remaining = self.stack - s.inv[p];
+        let facing = s.street_inv[o] - s.street_inv[p];
+        let mut out: Vec<(String, f64)> = Vec::new();
+        let mut amounts: Vec<f64> = Vec::new();
+
+        let mut add_aggr = |add: f64, out: &mut Vec<(String, f64)>| {
+            let add = add.min(remaining);
+            if add <= facing + EPS || amounts.iter().any(|a| (add - a).abs() < 1e-6) {
+                return;
+            }
+            amounts.push(add);
+            let to = s.street_inv[p] + add;
+            let label = if add >= remaining - EPS {
+                format!("a{}", fmt(to))
+            } else if facing <= EPS {
+                format!("b{}", fmt(to))
+            } else {
+                format!("r{}", fmt(to))
+            };
+            out.push((label, add));
+        };
+
+        if facing <= EPS {
+            out.push(("x".into(), 0.0));
+            let cur_pot = self.pot + s.inv[0] + s.inv[1];
+            for &f in &sizes.bets {
+                add_aggr((f * cur_pot).max(1.0), &mut out);
+            }
+            if sizes.bet_all_in {
+                add_aggr(remaining, &mut out);
+            }
+        } else {
+            out.push(("f".into(), 0.0));
+            out.push(("c".into(), facing.min(remaining)));
+            if remaining > facing + EPS && s.n_bets <= self.bt.max_raises {
+                for &m in &sizes.raises {
+                    add_aggr(m * s.street_inv[o] - s.street_inv[p], &mut out);
+                }
+                add_aggr(remaining, &mut out);
+            }
+        }
+        out
+    }
+
+    fn decision(&self, s: State) -> Node {
+        let acts = self.actions(&s);
+        let children = acts.iter().map(|(l, a)| self.apply(&s, l, *a)).collect();
+        Node::Decision {
+            player: s.to_act,
+            actions: acts.into_iter().map(|(l, _)| l).collect(),
+            children,
+            path: s.path.clone(),
+            regret: Vec::new(),
+            strat: Vec::new(),
+        }
+    }
+
+    fn apply(&self, s: &State, label: &str, add: f64) -> Node {
+        let (p, o) = (s.to_act, 1 - s.to_act);
+        // Paths are only kept on the starting street (see Node::Decision).
+        let path = if s.board.len() != self.start_len {
+            String::new()
+        } else if s.path.is_empty() {
+            label.to_string()
+        } else {
+            format!("{} {}", s.path, label)
+        };
+        if label == "f" {
+            return Node::Terminal { showdown: false, folder: p, inv: s.inv, board: s.board.clone() };
+        }
+        let mut inv = s.inv;
+        let mut street_inv = s.street_inv;
+        inv[p] += add;
+        street_inv[p] += add;
+        let street_over = (label == "x" && s.checked) || label == "c";
+        if !street_over {
+            return self.decision(State {
+                board: s.board.clone(),
+                inv,
+                street_inv,
+                to_act: o,
+                n_bets: s.n_bets + if label == "x" { 0 } else { 1 },
+                checked: s.checked || label == "x",
+                path,
+            });
+        }
+        self.next_street(&s.board, inv)
+    }
+
+    fn next_street(&self, board: &[u8], inv: [f64; 2]) -> Node {
+        if board.len() == 5 {
+            return Node::Terminal { showdown: true, folder: 0, inv, board: board.to_vec() };
+        }
+        let all_in = inv[0].max(inv[1]) >= self.stack - EPS;
+        let mut children = Vec::new();
+        for card in 0..52u8 {
+            if board.contains(&card) {
+                continue;
+            }
+            let mut nb = board.to_vec();
+            nb.push(card);
+            let child = if all_in {
+                self.next_street(&nb, inv)
+            } else {
+                self.decision(State {
+                    board: nb,
+                    inv,
+                    street_inv: [0.0; 2],
+                    to_act: 0,
+                    n_bets: 0,
+                    checked: false,
+                    path: String::new(),
+                })
+            };
+            children.push((card, child));
+        }
+        Node::Chance { board_len: board.len(), children }
+    }
+}
