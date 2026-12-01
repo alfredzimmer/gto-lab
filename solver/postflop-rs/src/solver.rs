@@ -536,6 +536,19 @@ impl Solver {
         }
     }
 
+    /// Each player's EV per hand at `node` (average strategies), given the
+    /// players' reach on arriving there: counterfactual value divided by the
+    /// opponent reach compatible with the hand. Same zero-sum convention as
+    /// `ev()` (relative to owning half the starting pot). NaN when no
+    /// opponent hand can be there.
+    pub fn hand_evs(&self, node: &Node, reach: [&[f32]; 2]) -> [Vec<f32>; 2] {
+        [0, 1].map(|p| {
+            let v = self.value(node, p, reach, false);
+            let w = self.compat_sum(p, reach[1 - p]);
+            v.iter().zip(&w).map(|(&x, &c)| if c > 0.0 { (x as f64 / c) as f32 } else { f32::NAN }).collect()
+        })
+    }
+
     fn expected(&self, p: usize, br: bool) -> f64 {
         let v = self.value(&self.root, p, [&self.hands[0].w, &self.hands[1].w], br);
         self.hands[p].w.iter().zip(&v).map(|(&w, &x)| w as f64 * x as f64).sum::<f64>() / self.norm

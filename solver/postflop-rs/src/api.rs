@@ -29,6 +29,10 @@ pub struct Spec {
     /// Node locks on starting-street decision nodes.
     #[serde(default)]
     pub locks: Vec<LockSpec>,
+    /// Also output each player's per-hand EV and equity at every
+    /// starting-street node (costs a few extra tree passes).
+    #[serde(default)]
+    pub node_details: bool,
 }
 
 /// Fix one player's strategy at one node. `strategy[action][combo]` over
@@ -105,6 +109,13 @@ struct NodeOut {
     actions: Vec<String>,
     /// strategy[action][hand], hands as listed in `hands[player]`
     strategy: Vec<Vec<f32>>,
+    /// With `node_details`: ev[player][hand] (bb, zero-sum convention as
+    /// `ev`) and equity[player][hand] (0..1) vs the opponent's range at
+    /// this node. null where a hand can't be there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ev: Option<[Vec<f32>; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    equity: Option<[Vec<f32>; 2]>,
 }
 
 #[derive(Serialize, Default, Clone, Copy)]
@@ -147,23 +158,65 @@ fn count(node: &Node, s: &mut TreeStats, hands: [usize; 2], bytes_per_cell: usiz
     }
 }
 
-fn collect(node: &Node, out: &mut Vec<NodeOut>, hands: [usize; 2]) {
+/// Starting-street nodes in preorder. `details` = Some((board, reach)):
+/// also per-hand EV and equity, carrying each player's reach down the line.
+fn collect(solver: &Solver, node: &Node, out: &mut Vec<NodeOut>, details: Option<(&[u8], [Vec<f32>; 2])>) {
     if let Node::Decision { player, actions, children, strat, path, lock, .. } = node {
-        let h = hands[*player];
+        let a = *player;
+        let h = solver.hands[a].len();
         let mut sigma = Solver::average_strategy(&strat.read(), actions.len(), h);
         if let Some(l) = lock {
             l.apply(&mut sigma, h);
         }
+        let (ev, equity) = match &details {
+            Some((board, reach)) => (
+                Some(solver.hand_evs(node, [&reach[0], &reach[1]])),
+                Some(hand_equity(solver, board, reach)),
+            ),
+            None => (None, None),
+        };
         out.push(NodeOut {
             path: path.clone(),
-            player: *player,
+            player: a,
             actions: actions.clone(),
             strategy: (0..actions.len()).map(|k| sigma[k * h..(k + 1) * h].to_vec()).collect(),
+            ev,
+            equity,
         });
-        for c in children {
-            collect(c, out, hands); // stops at chance nodes: starting street only
+        for (k, c) in children.iter().enumerate() {
+            let next = details.as_ref().map(|(board, reach)| {
+                let mut r = reach.clone();
+                for (x, s) in r[a].iter_mut().zip(&sigma[k * h..(k + 1) * h]) {
+                    *x *= s;
+                }
+                (*board, r)
+            });
+            collect(solver, c, out, next); // stops at chance nodes: starting street only
         }
     }
+}
+
+/// Equity per hand (solver hand order) vs the opponent's reach-weighted
+/// range, over all runouts. NaN for hands with zero reach or no live opponent.
+fn hand_equity(solver: &Solver, board: &[u8], reach: &[Vec<f32>; 2]) -> [Vec<f32>; 2] {
+    let w: [Vec<f64>; 2] = [0, 1].map(|p| {
+        let mut v = vec![0.0; 1326];
+        for (&c, &r) in solver.hands[p].combo.iter().zip(&reach[p]) {
+            v[c as usize] = r as f64;
+        }
+        v
+    });
+    let nan = |p: usize| vec![f32::NAN; solver.hands[p].len()];
+    let Ok(eq) = crate::equity::range_equity(board, [&w[0], &w[1]]) else {
+        return [nan(0), nan(1)]; // a range is empty at this node
+    };
+    [0, 1].map(|p| {
+        let mut by_combo = vec![f32::NAN; 1326];
+        for (&c, &e) in eq.hands[p].iter().zip(&eq.equity[p]) {
+            by_combo[c as usize] = e as f32;
+        }
+        solver.hands[p].combo.iter().map(|&c| by_combo[c as usize]).collect()
+    })
 }
 
 pub struct Session {
@@ -247,7 +300,9 @@ impl Session {
     /// The solution as JSON (same schema the CLI writes).
     pub fn output_json(&self, seconds: f64) -> String {
         let mut nodes = Vec::new();
-        collect(&self.solver.root, &mut nodes, [self.solver.hands[0].len(), self.solver.hands[1].len()]);
+        let board = parse_board(&self.spec.board).expect("validated in new");
+        let details = self.spec.node_details.then(|| (&board[..], [0, 1].map(|p| self.solver.hands[p].w.clone())));
+        collect(&self.solver, &self.solver.root, &mut nodes, details);
         let out = Output {
             iterations: self.solver.iterations,
             seconds,
