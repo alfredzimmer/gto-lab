@@ -36,7 +36,7 @@ def _check_fresh():
 
 def solve(
     board: str,
-    ranges: tuple[np.ndarray, np.ndarray],
+    ranges: tuple[np.ndarray | str, np.ndarray | str],
     pot: float,
     stack: float,
     iterations: int,
@@ -75,8 +75,10 @@ def solve(
         "board": board,
         "pot": pot,
         "stack": stack,
-        "oop": [float(x) for x in ranges[0]],
-        "ip": [float(x) for x in ranges[1]],
+        # A range string is parsed by the native solver (same syntax as
+        # cards.parse_range, plus dash forms like QQ-99).
+        "oop": ranges[0] if isinstance(ranges[0], str) else [float(x) for x in ranges[0]],
+        "ip": ranges[1] if isinstance(ranges[1], str) else [float(x) for x in ranges[1]],
         "bet_tree": bet_tree if bet_tree is not None else json.loads(DEFAULT_TREE.read_text()),
         "iterations": iterations,
         "report_every": report_every,
