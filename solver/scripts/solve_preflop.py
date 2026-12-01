@@ -18,12 +18,10 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from poker_solver.preflop.classes import NAMES, PRIOR  # noqa: E402
-from poker_solver.preflop.game import Decision, Terminal, walk  # noqa: E402
+from poker_solver.preflop.game import Terminal, walk  # noqa: E402
 from poker_solver.preflop.solver import PreflopSolver  # noqa: E402
 
 
@@ -49,10 +47,11 @@ def main():
     nc = s.nash_conv()
     pos = s.cfg.positions
 
+    reaches = s.reaches()
     nodes = []
     for d in s.decisions:
         sigma = s.average_strategy(d)
-        w = s.reach_at(d)[d.player] * PRIOR  # this player's range at the node
+        w = reaches[id(d)][d.player] * PRIOR  # this player's range at the node
         nodes.append(
             {
                 "path": d.path,
@@ -65,22 +64,23 @@ def main():
         )
 
     spots = []
-    seen: dict[str, int] = {}
     for t in walk(s.root):
         if not isinstance(t, Terminal) or t.kind != "called":
             continue
         a, b = t.pair
         oop, ip = (a, b) if s.cfg.in_position(pos[b], pos[a]) else (b, a)
-        reach = s.reach_at(t)
+        reach = reaches[id(t)]
         mass = float(reach[oop] @ PRIOR)
         if mass < 1e-4 or float(reach[ip] @ PRIOR) < 1e-4:
             continue  # line is (almost) never played
-        base = f"{pos[ip]}_vs_{pos[oop]}_{t.pot_type}"
-        seen[base] = seen.get(base, 0) + 1
         spots.append(
             {
-                # Same matchup can arise by different lines (3-bet vs squeeze).
-                "id": base if seen[base] == 1 else f"{base}_{seen[base]}",
+                # Stable id = the betting line without folds, e.g.
+                # "BTN-r2.5_BB-c" or "UTG-r2.5_CO-c_BTN-r10_UTG-c" (squeeze).
+                "id": "_".join(
+                    tok.replace(":", "-") for tok in t.path.split() if not tok.endswith(":f")
+                ),
+                "matchup": f"{pos[ip]} vs {pos[oop]} ({t.pot_type})",
                 "path": t.path,
                 "pot_type": t.pot_type,
                 "oop": pos[oop],

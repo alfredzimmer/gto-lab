@@ -63,8 +63,8 @@ def test_tree_shape_6max():
 
 
 def test_hu_push_fold_converges_to_equilibrium():
-    """2-player push/fold at 10bb: the model is exact here, so NashConv
-    must go to ~0."""
+    """2-player push/fold at 10bb: every terminal's exact-removal pair is
+    both players, so the model is exact and NashConv must go to ~0."""
     s = PreflopSolver(PreflopConfig(**HU_PUSH_FOLD))
     s.run(1500)
     nc = s.nash_conv()
@@ -125,7 +125,8 @@ def test_exported_spot_feeds_postflop_solver():
         (Path(__file__).parents[1] / "poker_solver/preflop/preflop_6max.json").read_text()
     )
     spots = {s["id"]: s for s in data["spots"]}
-    spot = spots["BTN_vs_BB_srp"]
+    assert len(spots) == len(data["spots"])  # ids are unique
+    spot = spots["BTN-r2.5_BB-c"]
     assert (spot["ip"], spot["oop"]) == ("BTN", "BB")
     assert spot["pot"] == pytest.approx(5.5) and spot["stack"] == pytest.approx(97.5)
     oop, ip = np.array(spot["ranges"]["oop"]), np.array(spot["ranges"]["ip"])

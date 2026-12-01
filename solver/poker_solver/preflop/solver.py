@@ -1,32 +1,29 @@
 """Preflop CFR over the 169 hand classes, vectorized per class.
 
 Chance model:
-- Two players who meet in a heads-up terminal are weighted by the exact
-  joint deal probability of their classes, P(i, j) = compat[i, j] /
-  (1326 * 1225), so card removal between them is exact.
-- Players who have folded are treated as independent of the others (their
-  class prior is combos/1326, with no card removal). This is the standard
-  approximation for multiway preflop; with 2 players the model is exact.
+- Every terminal names a pair of players (the two in the pot, or the winner
+  and the last folder). That pair is weighted by the exact joint deal
+  probability of their classes, P(i, j) = compat[i, j] / (1326 * 1225), so
+  card removal between them is exact.
+- All other players are treated as independent of the pair and of each
+  other (class prior combos/1326, no card removal). Their own blockers are
+  ignored: folding aces under the gun does not make aces less likely for
+  the button. This is the usual approximation for multiway preflop; with
+  2 players every terminal's pair is both players and the model is exact.
 
 With 3+ players CFR has no Nash guarantee. We report NashConv (sum over
 players of best-response gain against the others' average strategies) as
 the convergence measure; 0 would be a Nash equilibrium.
 
-Uses DCFR (same parameters as the postflop solver).
+Uses DCFR with the postflop solver's schedule (shared `dcfr_discount`).
 """
 
 import numpy as np
 
+from poker_solver.postflop.solver import dcfr_discount
+from poker_solver.postflop.solver import regret_match as _regret_match
 from poker_solver.preflop.classes import PRIOR, equity_table
 from poker_solver.preflop.game import Decision, PreflopConfig, Terminal, build_tree, walk
-
-ALPHA, BETA, GAMMA = 1.5, 0.0, 2.0
-
-
-def _regret_match(r):
-    pos = np.maximum(r, 0.0)
-    total = pos.sum(axis=0, keepdims=True)
-    return np.where(total > 0, pos / np.where(total > 0, total, 1.0), 1.0 / r.shape[0])
 
 
 class PreflopSolver:
@@ -66,10 +63,16 @@ class PreflopSolver:
 
     def _terminal(self, t: Terminal, p, reach):
         mass = [float(reach[q] @ PRIOR) for q in range(self.n)]
+        a, b = t.pair
         if t.kind == "fold":
             u = (t.pot if t.winner == p else 0.0) - t.contrib[p]
-            return PRIOR * u * np.prod([mass[q] for q in range(self.n) if q != p])
-        a, b = t.pair
+            if p in t.pair:
+                q = b if p == a else a
+                rest = np.prod([mass[r] for r in range(self.n) if r not in (p, q)])
+                return u * rest * (self.joint @ reach[q])
+            joint_mass = float(reach[a] @ self.joint @ reach[b])
+            rest = np.prod([mass[r] for r in range(self.n) if r not in (p, a, b)])
+            return PRIOR * u * joint_mass * rest
         if p not in t.pair:
             # Weight the heads-up pair by its exact joint mass, the same
             # probability the two players themselves see, so every player
@@ -101,8 +104,8 @@ class PreflopSolver:
             vals[k] = self._cfr(child, p, r, d)
         node_v = (sigma * vals).sum(axis=0)
         reg = self.regret[id(node)]
-        reg += vals - node_v
         reg *= np.where(reg > 0, d[0], d[1])
+        reg += vals - node_v
         ss = self.strat_sum[id(node)]
         ss *= d[2]
         ss += reach[p] * sigma
@@ -112,7 +115,7 @@ class PreflopSolver:
         for _ in range(iterations):
             self.iterations += 1
             t = self.iterations
-            d = (t**ALPHA / (t**ALPHA + 1), t**BETA / (t**BETA + 1), (t / (t + 1)) ** GAMMA)
+            d = dcfr_discount(t)
             for p in range(self.n):
                 self._cfr(self.root, p, [np.ones(169) for _ in range(self.n)], d)
             if callback and every and t % every == 0:
@@ -150,16 +153,14 @@ class PreflopSolver:
 
     # ---------- reporting ----------
 
-    def reach_at(self, path_node) -> list[np.ndarray]:
-        """Each player's own reach probability per class at a node (product of
-        their average-strategy action probabilities along the path)."""
-        target = id(path_node)
-        found = []
+    def reaches(self) -> dict[int, list[np.ndarray]]:
+        """For every node (keyed by id), each player's own reach probability
+        per class: the product of their average-strategy action
+        probabilities along the path. One top-down pass."""
+        out: dict[int, list[np.ndarray]] = {}
 
         def go(node, reach):
-            if id(node) == target:
-                found.append([r.copy() for r in reach])
-                return
+            out[id(node)] = reach
             if isinstance(node, Decision):
                 sigma = self.average_strategy(node)
                 for k, child in enumerate(node.children):
@@ -168,6 +169,7 @@ class PreflopSolver:
                     go(child, r)
 
         go(self.root, [np.ones(169) for _ in range(self.n)])
-        if not found:
-            raise ValueError("node not in tree")
-        return found[0]
+        return out
+
+    def reach_at(self, node) -> list[np.ndarray]:
+        return self.reaches()[id(node)]
