@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod cards;
+pub mod equity;
 pub mod solver;
 pub mod tree;
 

@@ -9,7 +9,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActionHands,
   ActionLine,
+  EquityChart,
+  type EquitySeries,
   CardChip,
   CardPicker,
   type GridAction,
@@ -61,8 +64,20 @@ import {
   relabelSolution,
   suitMapBetween,
 } from "@/lib/gto/flops";
-import { SolveCancelled, solveInBrowser } from "@/lib/gto/solver-client";
-import { type SolveSpec, nextStreetSpec, toSolution } from "@/lib/gto/streets";
+import { type EquityCurve, equityCurve } from "@/lib/gto/equity-chart";
+import {
+  type EquityOutput,
+  SolveCancelled,
+  rangeEquityInBrowser,
+  solveInBrowser,
+} from "@/lib/gto/solver-client";
+import {
+  type SolveSpec,
+  cardInt,
+  comboIndex,
+  nextStreetSpec,
+  toSolution,
+} from "@/lib/gto/streets";
 
 const CLASSES = handClasses();
 const STREET_NAME: Record<number, string> = {
@@ -72,6 +87,9 @@ const STREET_NAME: Record<number, string> = {
 };
 /** Re-solves stop at this exploitability (% of pot) or 400 iterations. */
 const RESOLVE_TARGET = 0.5;
+/** Equity chart series colours: validated with the dataviz palette checker
+ * (dark surface #0f1a1f: lightness band, CVD ΔE 13.1, contrast >= 3:1). */
+const EQ_COLORS = ["#cf7a33", "#2fa999"] as const; // OOP, IP
 /** Single "in range" action for range-only grids. Muted mint: presence, not an action. */
 const PRESENCE: GridAction = {
   token: "in",
@@ -266,6 +284,50 @@ export default function StudyApp() {
     [cur, sNode],
   );
   const boardLen = cur ? cur.sol.sol.flop.length / 2 : 0;
+
+  // Range-vs-range equity at the current postflop line (computed in WASM).
+  const equityKey =
+    phase === "post" && cur && !solving
+      ? `${cur.sol.sol.flop}|${streets.length}|${cur.tokens.join(" ")}`
+      : null;
+  const [equity, setEquity] = useState<{
+    key: string;
+    curves?: [EquityCurve, EquityCurve];
+    error?: string;
+  } | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cur and sReach are captured with equityKey, which encodes the line
+  useEffect(() => {
+    if (!equityKey || !cur || !sReach) return;
+    const weights = ([0, 1] as const).map((p) => {
+      const w = new Array(1326).fill(0);
+      cur.sol.sol.hands[p].forEach((h, i) => {
+        w[comboIndex(cardInt(h.slice(0, 2)), cardInt(h.slice(2, 4)))] =
+          sReach[p][i];
+      });
+      return w;
+    });
+    let stale = false;
+    setEquity({ key: equityKey });
+    rangeEquityInBrowser({
+      board: cur.sol.sol.flop,
+      oop: weights[0],
+      ip: weights[1],
+    })
+      .then((out: EquityOutput) => {
+        if (stale) return;
+        const curves = [0, 1].map((p) =>
+          equityCurve(out.hands[p], out.equity[p], weights[p]),
+        ) as [EquityCurve, EquityCurve];
+        setEquity({ key: equityKey, curves });
+      })
+      .catch(
+        (e) =>
+          !stale && setEquity({ key: equityKey, error: (e as Error).message }),
+      );
+    return () => {
+      stale = true;
+    };
+  }, [equityKey]);
   const canDeal =
     phase === "post" &&
     sState?.kind === "street-over" &&
@@ -811,6 +873,21 @@ export default function StudyApp() {
         actions={gridActions}
         aggregate={aggregate}
         totalCombos={totalCombos}
+        equity={
+          equityKey && equity?.key === equityKey
+            ? equity.curves
+              ? {
+                  series: equity.curves.map((curve, p) => ({
+                    name: posNames[p],
+                    color: EQ_COLORS[p],
+                    curve,
+                  })),
+                }
+              : { error: equity.error }
+            : equityKey
+              ? {}
+              : null
+        }
       />
 
       {/* Status bar */}
@@ -841,6 +918,7 @@ function StudyBody({
   actions,
   aggregate,
   totalCombos,
+  equity,
 }: {
   gridTitle: string;
   gridRight?: React.ReactNode;
@@ -848,20 +926,39 @@ function StudyBody({
   actions: GridAction[];
   aggregate: number[];
   totalCombos: number;
+  /** null: no board yet (preflop); {}: computing; else series or error */
+  equity: { series?: EquitySeries[]; error?: string } | null;
 }) {
   const focus = useFocusCell();
+  const [hoverAction, setHoverAction] = useState<number | null>(null);
+  const active =
+    hoverAction !== null && hoverAction < actions.length ? hoverAction : null;
   const detail = cells.find((c) => c.label === focus.focus);
+  // Hovering an action in the strategy table filters the grid to it: each
+  // cell keeps only that action's share, so its fill width = how often the
+  // hand takes the action.
+  const shown =
+    active === null
+      ? cells
+      : cells.map((c) => ({
+          ...c,
+          probs: c.probs ? c.probs.map((p, i) => (i === active ? p : 0)) : null,
+        }));
   return (
     <div className="flex-1 min-h-0 flex gap-px">
       <Panel
-        className="h-full aspect-square shrink-0 max-w-[68%]"
-        title={gridTitle}
+        className="h-full aspect-square shrink-0 max-w-[60%]"
+        title={
+          active === null
+            ? gridTitle
+            : `${gridTitle} · showing ${actions[active].name}`
+        }
         right={gridRight}
       >
         {cells.length > 0 ? (
           <div className="h-full p-3">
             <RangeGrid
-              cells={cells}
+              cells={shown}
               actions={actions}
               focus={focus.focus}
               pinned={focus.pinned}
@@ -875,8 +972,9 @@ function StudyBody({
           </p>
         )}
       </Panel>
-      <div className="flex-1 min-w-[340px] grid grid-rows-[auto_1fr] gap-px min-h-0">
+      <div className="flex-1 min-w-[300px] max-w-[420px] flex flex-col gap-px min-h-0">
         <Panel
+          className="shrink-0"
           title="Strategy"
           right={cells.length ? `${totalCombos.toFixed(0)} combos` : undefined}
         >
@@ -885,15 +983,45 @@ function StudyBody({
               actions={actions}
               aggregate={aggregate}
               totalCombos={totalCombos}
+              hovered={active}
+              onHover={setHoverAction}
             />
           ) : (
             <p className="px-3 py-3 text-[12px] text-ink-3">—</p>
           )}
         </Panel>
-        <Panel title="Hand">
-          <HandDetail cell={detail} actions={actions} />
+        <Panel
+          className="flex-1"
+          title="Equity"
+          right={equity?.series ? "vs opponent range" : undefined}
+        >
+          {equity === null ? (
+            <p className="px-3 py-3 text-[12px] text-ink-3">
+              Equity curves appear once a board is dealt.
+            </p>
+          ) : equity.error ? (
+            <p className="px-3 py-3 text-[12px] text-warn">
+              Couldn&apos;t compute equity: {equity.error}
+            </p>
+          ) : equity.series ? (
+            <EquityChart series={equity.series} />
+          ) : (
+            <p className="px-3 py-3 text-[12px] text-ink-3">
+              Computing range equity…
+            </p>
+          )}
         </Panel>
       </div>
+      <Panel
+        className="flex-1 min-w-[280px]"
+        title={active !== null && !detail ? "Hands" : "Hand"}
+      >
+        {active !== null && !detail ? (
+          <ActionHands cells={cells} action={actions[active]} index={active} />
+        ) : (
+          <HandDetail cell={detail} actions={actions} />
+        )}
+      </Panel>
     </div>
   );
 }

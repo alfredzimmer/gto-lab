@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 /**
  * Runs the WASM postflop solver off the main thread. Messages:
- *   in:  { id, spec }                       start a solve
+ *   in:  { id, spec, kind? }                kind "solve" (default) or "equity"
  *   out: { id, type: "progress", iteration, pct_pot }
  *        { id, type: "done", output }       output = solver JSON (string)
  *        { id, type: "error", message }
@@ -9,12 +9,18 @@
  * terminated between steps. The module is initialised once per worker.
  */
 
-import init, { WasmSolver, last_panic } from "./wasm/postflop_rs.js";
+import init, {
+  WasmSolver,
+  last_panic,
+  range_equity,
+} from "./wasm/postflop_rs.js";
 
 let ready: Promise<unknown> | null = null;
 
-self.onmessage = async (e: MessageEvent<{ id: number; spec: unknown }>) => {
-  const { id, spec } = e.data;
+self.onmessage = async (
+  e: MessageEvent<{ id: number; spec: unknown; kind?: "solve" | "equity" }>,
+) => {
+  const { id, spec, kind = "solve" } = e.data;
   let solver: WasmSolver | null = null;
   try {
     // Absolute URL: bundler-rewritten relative URLs don't resolve in a worker.
@@ -25,6 +31,14 @@ self.onmessage = async (e: MessageEvent<{ id: number; spec: unknown }>) => {
       ),
     });
     await ready;
+    if (kind === "equity") {
+      self.postMessage({
+        id,
+        type: "done",
+        output: range_equity(JSON.stringify(spec)),
+      });
+      return;
+    }
     solver = new WasmSolver(JSON.stringify(spec));
     while (!solver.done()) {
       const reports = JSON.parse(solver.step(5)) as {
