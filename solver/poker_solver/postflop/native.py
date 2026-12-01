@@ -48,6 +48,8 @@ def solve(
     isomorphism: bool = True,
     locks: list[dict] | None = None,
     node_details: bool = False,
+    rake_rate: float = 0.0,
+    rake_cap: float = 0.0,
 ) -> dict:
     """Solve a spot natively. Returns the parsed output JSON: exploitability
     trace, EVs, hand lists and starting-street strategies.
@@ -59,7 +61,7 @@ def solve(
     fixes a player's strategy at a starting-street node (combos whose
     weights are all zero stay free).
     `node_details` adds per-hand EV and equity for both players at every
-    starting-street node."""
+    starting-street node. `rake_rate`/`rake_cap`: rake on the called pot."""
     if not available():
         raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
     _check_fresh()
@@ -77,6 +79,8 @@ def solve(
         "isomorphism": isomorphism,
         "locks": locks or [],
         "node_details": node_details,
+        "rake_rate": rake_rate,
+        "rake_cap": rake_cap,
     }
     with tempfile.TemporaryDirectory() as d:
         spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"

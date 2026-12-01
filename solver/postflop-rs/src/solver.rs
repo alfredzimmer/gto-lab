@@ -111,6 +111,9 @@ pub struct Solver {
     /// index -> index of the swapped hand.
     hand_perm: Vec<[Vec<u32>; 2]>,
     compress: bool,
+    /// Rake: fraction of the final pot, capped (bb). 0 = none.
+    rake_rate: f64,
+    rake_cap: f64,
 }
 
 #[inline(never)]
@@ -179,7 +182,7 @@ impl Solver {
             }
             hand_perm.push(perm.map(|v| v.into_iter().map(|j| j as u32).collect()));
         }
-        let mut s = Solver { pot, hands, same, showdowns: Vec::new(), root: Node::Chance { board_len: 0, children: vec![], iso: vec![] }, iterations: 0, norm: 0.0, hand_perm, compress };
+        let mut s = Solver { pot, hands, same, showdowns: Vec::new(), root: Node::Chance { board_len: 0, children: vec![], iso: vec![] }, iterations: 0, norm: 0.0, hand_perm, compress, rake_rate: 0.0, rake_cap: 0.0 };
         if s.hands[0].len() == 0 || s.hands[1].len() == 0 {
             return Err("ranges are empty after removing board cards".into());
         }
@@ -304,11 +307,24 @@ impl Solver {
             .collect()
     }
 
+    /// Take `rate` of each called pot as rake, at most `cap` bb. The winner
+    /// gets the pot minus rake (folds included, as most postflop rake works).
+    pub fn set_rake(&mut self, rate: f64, cap: f64) {
+        self.rake_rate = rate.max(0.0);
+        self.rake_cap = cap.max(0.0);
+    }
+
+    /// Rake on the called pot (an uncalled bet goes back before rake).
+    fn rake(&self, inv: &[f64; 2]) -> f64 {
+        (self.rake_rate * (self.pot + 2.0 * inv[0].min(inv[1]))).min(self.rake_cap)
+    }
+
     #[inline(never)]
     fn terminal(&self, showdown: bool, folder: usize, inv: &[f64; 2], sd: u32, p: usize, r_opp: &[f32]) -> Vec<f32> {
         let o = 1 - p;
+        let rake = self.rake(inv);
         if !showdown {
-            let payoff = if folder == o { self.pot / 2.0 + inv[o] } else { -(self.pot / 2.0 + inv[p]) };
+            let payoff = if folder == o { self.pot / 2.0 + inv[o] - rake } else { -(self.pot / 2.0 + inv[p]) };
             return self.fold_values(p, r_opp, payoff);
         }
         // No opponent hand gets here (common once the strategy stops taking a
@@ -319,7 +335,10 @@ impl Solver {
         let sd = &self.showdowns[sd as usize];
         let (sm, so) = (&sd.sorted[p], &sd.sorted[o]);
         let mine = &sm[1..sm.len() - 1];
-        let win_amt = self.pot / 2.0 + inv[0];
+        // Win W - R, lose -W, tie -R/2 (W = what the loser put in, pot/2
+        // + inv). That is (W - R/2)(win - lose) - (R/2) * (compatible
+        // opponent reach): the sweeps below, then one fold-style pass.
+        let win_amt = self.pot / 2.0 + inv[0] - rake / 2.0;
         let mut out = vec![0f32; self.hands[p].len()];
 
         // Card index & 63 lets the compiler drop bounds checks (cards < 52).
@@ -358,6 +377,11 @@ impl Solver {
             }
             let l = total - card[(e.c1 & 63) as usize] - card[(e.c2 & 63) as usize];
             out[e.i as usize] -= (win_amt * l) as f32;
+        }
+        if rake > 0.0 {
+            for (x, r) in out.iter_mut().zip(self.fold_values(p, r_opp, -rake / 2.0)) {
+                *x += r;
+            }
         }
         out
     }
@@ -561,7 +585,14 @@ impl Solver {
     /// (BR values, mean BR gain in bb, as % of pot)
     pub fn exploitability(&self) -> ([f64; 2], f64, f64) {
         let br = [self.expected(0, true), self.expected(1, true)];
-        let e = (br[0] + br[1]) / 2.0;
+        // Mean gain from best-responding. Without rake the game is zero-sum
+        // (EVs sum to 0), so the EV passes can be skipped.
+        let e = if self.rake_rate > 0.0 && self.rake_cap > 0.0 {
+            let ev = self.ev();
+            (br[0] - ev[0] + br[1] - ev[1]) / 2.0
+        } else {
+            (br[0] + br[1]) / 2.0
+        };
         (br, e, 100.0 * e / self.pot)
     }
 }
