@@ -8,6 +8,7 @@
 //! - chance-node children are traversed in parallel (rayon);
 //! - regrets and strategy sums are stored as f32.
 
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -28,7 +29,7 @@ pub struct Hands {
 }
 
 impl Hands {
-    fn new(weights: &[f64], board: &[u8]) -> Hands {
+    pub fn new(weights: &[f64], board: &[u8]) -> Hands {
         let bmask = board_mask(board);
         let mut h = Hands { combo: vec![], c1: vec![], c2: vec![], w: vec![], mask: vec![] };
         for (i, &(a, b)) in combos().iter().enumerate() {
@@ -277,13 +278,16 @@ impl Solver {
         match node {
             Node::Terminal { showdown, folder, inv, board } => self.terminal(*showdown, *folder, inv, board, p, reach[1 - p]),
             Node::Chance { board_len, children } => {
-                let vals: Vec<Vec<f32>> = children
-                    .par_iter_mut()
-                    .map(|(card, child)| {
-                        let (r0, r1) = (self.mask_reach(0, reach[0], *card), self.mask_reach(1, reach[1], *card));
-                        self.cfr(child, p, [&r0, &r1], d)
-                    })
-                    .collect();
+                let f = |(card, child): &mut (u8, Node)| {
+                    let (r0, r1) = (self.mask_reach(0, reach[0], *card), self.mask_reach(1, reach[1], *card));
+                    self.cfr(child, p, [&r0, &r1], d)
+                };
+                // Parallel natively; sequential in WASM. Summation order is the
+                // same either way (combine_chance sums in card order).
+                #[cfg(feature = "parallel")]
+                let vals: Vec<Vec<f32>> = children.par_iter_mut().map(f).collect();
+                #[cfg(not(feature = "parallel"))]
+                let vals: Vec<Vec<f32>> = children.iter_mut().map(f).collect();
                 self.combine_chance(p, *board_len, children.iter().map(|(c, _)| *c), vals)
             }
             Node::Decision { player, actions, children, regret, strat, .. } => {
@@ -352,13 +356,14 @@ impl Solver {
         match node {
             Node::Terminal { showdown, folder, inv, board } => self.terminal(*showdown, *folder, inv, board, p, reach[1 - p]),
             Node::Chance { board_len, children } => {
-                let vals: Vec<Vec<f32>> = children
-                    .par_iter()
-                    .map(|(card, child)| {
-                        let (r0, r1) = (self.mask_reach(0, reach[0], *card), self.mask_reach(1, reach[1], *card));
-                        self.value(child, p, [&r0, &r1], br)
-                    })
-                    .collect();
+                let f = |(card, child): &(u8, Node)| {
+                    let (r0, r1) = (self.mask_reach(0, reach[0], *card), self.mask_reach(1, reach[1], *card));
+                    self.value(child, p, [&r0, &r1], br)
+                };
+                #[cfg(feature = "parallel")]
+                let vals: Vec<Vec<f32>> = children.par_iter().map(f).collect();
+                #[cfg(not(feature = "parallel"))]
+                let vals: Vec<Vec<f32>> = children.iter().map(f).collect();
                 self.combine_chance(p, *board_len, children.iter().map(|(c, _)| *c), vals)
             }
             Node::Decision { player, actions, children, strat, .. } => {
