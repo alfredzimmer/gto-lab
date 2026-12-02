@@ -1,6 +1,5 @@
 allowBuilds:
   esbuild: true
-  onnxruntime-node: true
-  protobufjs: false
+  onnxruntime-node: set this to true or false
   sharp: true
   unrs-resolver: true

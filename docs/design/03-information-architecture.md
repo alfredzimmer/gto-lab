@@ -2,7 +2,7 @@
 
 > Round 2 (`08-redesign-terminal.md`) merged the Preflop and Flop tabs into one
 > continuous `/study` line. Practice and Play were later removed (2026-11-30).
-> The nav is now Study, plus the `[ HU model ]` link.
+> The nav is now Study only: the `[ HU model ]` explorer (`/ranges`) was removed on 2026-12-02.
 
 ## Top navigation (task-first)
 
