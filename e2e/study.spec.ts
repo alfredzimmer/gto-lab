@@ -1,0 +1,124 @@
+import { expect, type Page, test } from "@playwright/test";
+
+/** Pages log nothing at error level and throw nothing. */
+function watchErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  return errors;
+}
+
+async function openSpot(page: Page, spotId: string) {
+  await page.goto("/study");
+  await page.getByLabel("Spot").selectOption(spotId);
+  await expect(page.getByText("Deal the flop")).toBeVisible();
+}
+
+async function buildFlop(page: Page, cards: string[]) {
+  await page.getByRole("button", { name: "Build a flop" }).click();
+  const dialog = page.getByRole("dialog", { name: "Build a flop" });
+  for (const c of cards)
+    await dialog
+      .getByRole("button", { name: `Deal ${c}`, exact: true })
+      .click();
+  await dialog.getByRole("button", { name: "Deal flop" }).click();
+  await expect(dialog).toBeHidden();
+}
+
+const exploitability = (page: Page) =>
+  page.getByText(/^Exploitability/i).locator("..");
+
+test("study page is cross-origin isolated and lists every heads-up pot", async ({
+  page,
+}) => {
+  const errors = watchErrors(page);
+  const res = await page.goto("/study");
+  expect(res?.headers()["cross-origin-opener-policy"]).toBe("same-origin");
+  expect(res?.headers()["cross-origin-embedder-policy"]).toBe("require-corp");
+  expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
+  // 85 pots, grouped by the 15 position pairs.
+  await expect(
+    page.getByLabel("Spot").locator("option[value]:not([value=''])"),
+  ).toHaveCount(85);
+  await expect(page.getByLabel("Spot").locator("optgroup")).toHaveCount(15);
+  expect(errors).toEqual([]);
+});
+
+test("a built flop is solved in the browser, then a turn is re-solved", async ({
+  page,
+}) => {
+  const errors = watchErrors(page);
+  await openSpot(page, "UTG-r2.5_BB-r10_UTG-r23_BB-c"); // 4-bet pot: solves in seconds
+  await buildFlop(page, ["9s", "8s", "4d"]);
+  await expect(page.getByText(/Solving flop/i)).toBeVisible();
+  await expect(page.getByText(/thread/)).toBeVisible(); // the plan line
+  await expect(exploitability(page)).toContainText(/solved here/i, {
+    timeout: 120_000,
+  });
+  const pct = Number(
+    (await exploitability(page).innerText()).match(/([\d.]+)% pot/)?.[1],
+  );
+  expect(pct).toBeLessThanOrEqual(0.5);
+  await expect(page.getByText(/to act/i)).toBeVisible();
+
+  // Check it through, deal a turn: re-solved in the browser.
+  for (let i = 0; i < 2; i++)
+    await page
+      .locator("button", { hasText: /^Check/ })
+      .first()
+      .click();
+  await expect(page.getByText(/Deal the turn/i)).toBeVisible();
+  await page.getByRole("button", { name: "Deal 2c", exact: true }).click();
+  await expect(exploitability(page)).toContainText(/re-solved/i, {
+    timeout: 120_000,
+  });
+  expect(errors).toEqual([]);
+});
+
+test("stop & show returns the solution so far", async ({ page }) => {
+  await openSpot(page, "BTN-r2.5_BB-r10_BTN-c"); // 3-bet pot
+  await buildFlop(page, ["Ks", "Qd", "5c"]);
+  const stop = page.getByRole("button", { name: /Stop & show/i });
+  await stop.click({ timeout: 120_000 });
+  await expect(exploitability(page)).toContainText(/solved here/i);
+  await expect(page.getByText(/to act/i)).toBeVisible();
+});
+
+test("common flops: precomputed flops load instantly, others solve", async ({
+  page,
+}) => {
+  await openSpot(page, "BTN-r2.5_BB-c"); // has the precomputed library
+  await page.getByRole("button", { name: "Common flops" }).click();
+  const dialog = page.getByRole("dialog", { name: "Common flops" });
+  for (const g of ["Rainbow", "Two-tone", "Monotone", "Paired"])
+    await expect(dialog.getByText(new RegExp(`^${g} · \\d+`))).toBeVisible();
+  await dialog
+    .getByRole("button", { name: /, precomputed$/ })
+    .first()
+    .click();
+  await expect(dialog).toBeHidden();
+  // Library flop: no solve, plain "Exploitability".
+  await expect(exploitability(page)).toBeVisible({ timeout: 10_000 });
+  await expect(exploitability(page)).not.toContainText(/solved here/i);
+  await expect(page.getByText(/Solving flop/i)).toHaveCount(0);
+
+  // Escape closes the dialog without dealing.
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Common flops" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("other pages load cleanly under cross-origin isolation", async ({
+  page,
+}) => {
+  const errors = watchErrors(page);
+  for (const path of ["/", "/ranges", "/preflop"]) {
+    const res = await page.goto(path);
+    expect(res?.ok()).toBe(true);
+    await page.waitForLoadState("networkidle");
+  }
+  expect(errors).toEqual([]);
+});

@@ -124,5 +124,9 @@ build({
 });
 // A threaded build that lost its flags still compiles, but to a module with
 // unshared memory whose pool deadlocks: refuse to ship that.
-if (!readFileSync(join(out, "postflop_rs_mt.js"), "utf8").includes("shared:true"))
-  throw new Error("postflop_rs_mt built without shared memory (check RUSTFLAGS)");
+if (
+  !readFileSync(join(out, "postflop_rs_mt.js"), "utf8").includes("shared:true")
+)
+  throw new Error(
+    "postflop_rs_mt built without shared memory (check RUSTFLAGS)",
+  );
