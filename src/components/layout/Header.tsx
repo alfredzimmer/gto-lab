@@ -8,7 +8,6 @@ const NAV = [{ name: "Study", href: "/study" }] as const;
 
 export default function Header() {
   const pathname = usePathname();
-  const hu = pathname === "/ranges";
 
   return (
     <header className="sticky top-0 z-50 h-[var(--header-h)] border-b border-line bg-surface-1">
@@ -43,17 +42,6 @@ export default function Header() {
             );
           })}
         </nav>
-
-        <Link
-          href="/ranges"
-          aria-current={hu ? "page" : undefined}
-          title="Explorer for the older heads-up Deep CFR model"
-          className={`ml-auto font-mono text-[11px] uppercase tracking-[0.12em] rounded-chip px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-            hu ? "text-ink bg-surface-2" : "text-ink-3 hover:text-ink-2"
-          }`}
-        >
-          [ HU model ]
-        </Link>
       </div>
     </header>
   );
