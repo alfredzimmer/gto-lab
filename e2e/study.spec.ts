@@ -122,3 +122,39 @@ test("other pages load cleanly under cross-origin isolation", async ({
   }
   expect(errors).toEqual([]);
 });
+
+test("a pot the solver never flats into uses a labelled typical range", async ({
+  page,
+}) => {
+  // BTN opens, SB flats: the solved SB range is ~5 combos (KJo).
+  await openSpot(page, "BTN-r2.5_SB-c");
+  await expect(
+    page.getByRole("alert").filter({ hasText: /typical range/ }),
+  ).toContainText(/SB uses a typical range: 22-99/);
+  await expect(
+    page.getByText(/SB range to the flop · \d+ combos · typical/),
+  ).toBeVisible();
+  const combos = Number(
+    (await page.getByText(/SB range to the flop/).innerText()).match(
+      /(\d+) combos/i,
+    )?.[1],
+  );
+  expect(combos).toBeGreaterThan(50);
+  await expect(
+    page.getByLabel("Spot").locator("option", { hasText: "(typical range)" }),
+  ).not.toHaveCount(0);
+  await buildFlop(page, ["Ks", "8s", "4d"]);
+  await page
+    .getByRole("button", { name: /Stop & show/i })
+    .click({ timeout: 120_000 });
+  await expect(page.getByText(/SB range · \d+ combos/i)).toBeVisible();
+  const solved = Number(
+    (await page.getByText(/SB range · \d+ combos/i).innerText()).match(
+      /(\d+) combos/i,
+    )?.[1],
+  );
+  expect(solved).toBeGreaterThan(50);
+  await expect(
+    page.getByRole("alert").filter({ hasText: /typical range/ }),
+  ).toContainText(/typical range/); // stays up
+});
