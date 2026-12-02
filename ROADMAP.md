@@ -71,6 +71,8 @@ see git history.
   precomputed ones marked) or Random.
   - Library flops (and suit relabellings of them) load instantly.
   - Others solve in the browser, with live progress and Stop & show.
+  - A flop solved in the browser is kept there (IndexedDB, the 200 most
+    recently used) and loads instantly on later visits, in any suits.
 - Deal turns and rivers: each street is re-solved from the previous street's
   reach.
 - The action line keeps the rest of the hand when you go back. Undo removes
@@ -92,8 +94,6 @@ In priority order.
 
 ### 1. Make solves feel instant (no compute cost)
 
-- **Remember solves in the browser** (IndexedDB), so a flop solved once
-  loads instantly afterwards.
 - **Show the strategy while solving.** The current iterate is usable after a
   few seconds and sharpens as it converges.
 
