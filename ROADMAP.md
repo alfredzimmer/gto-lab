@@ -71,6 +71,8 @@ see git history.
   precomputed ones marked) or Random.
   - Library flops (and suit relabellings of them) load instantly.
   - Others solve in the browser, with live progress and Stop & show.
+  - While a street solves, the grid shows the first decision's strategy so
+    far, updated every 1.5 s. It costs no extra solver time.
   - A flop solved in the browser is kept there (IndexedDB, the 200 most
     recently used) and loads instantly on later visits, in any suits.
 - Deal turns and rivers: each street is re-solved from the previous street's
@@ -92,12 +94,7 @@ see git history.
 
 In priority order.
 
-### 1. Make solves feel instant (no compute cost)
-
-- **Show the strategy while solving.** The current iterate is usable after a
-  few seconds and sharpens as it converges.
-
-### 2. Precompute more of the flop library (needs a go-ahead on cost)
+### 1. Precompute more of the flop library (needs a go-ahead on cost)
 
 - Every pot × ~100–184 representative flops: about 15,600 solves, ~400
   machine-hours on rented CPUs (a few hundred dollars), ~2 GB of static
@@ -106,7 +103,7 @@ In priority order.
   machines. Each needs ~12 GB RAM and 10+ cores.
 - Turns and rivers stay solved in the browser.
 
-### 3. A better preflop model
+### 2. A better preflop model
 
 - **Per-hand realization factors, fitted from postflop solves.** Today one
   factor per pot type and position (`game.py`: SRP 1.08 in position, 0.88
@@ -134,19 +131,19 @@ In priority order.
   3-way equities. It would retire the typical ranges in
   `src/lib/gto/practical.ts`.
 
-### 4. Training
+### 3. Training
 
 - A preflop trainer graded against the solved strategy.
 - Postflop decisions graded by EV loss against the solution.
 
-### 5. Solution quality in the browser
+### 4. Solution quality in the browser
 
 - **Turn/river re-solves to ~0.1% pot** instead of 0.5%. It costs seconds per
   street, and frequencies of near-indifferent hands become more stable.
 - **Turn and river raises in single-raised pots.** This needs less memory per
   river node, e.g. pruning near-zero-weight combos.
 
-### 6. Hand reviewer (requested 2026-12-02)
+### 5. Hand reviewer (requested 2026-12-02)
 
 A tracker for your own hands, in the style of
 [PokerTracker](https://www.pokertracker.com/), checked against the solver:
@@ -160,7 +157,7 @@ A tracker for your own hands, in the style of
   non-showdown lines.
 - **Review each hand against the solution.** Open an imported hand in the study
   line at its spot and flop, and see each decision's frequency and EV loss
-  (this shares the grading with §4).
+  (this shares the grading with §3).
 - **Open questions:**
   - Which sites' formats to import first.
   - Whether hands stay in the browser (IndexedDB, like stored solves) or need
@@ -172,7 +169,7 @@ A tracker for your own hands, in the style of
 
 - **Preflop ranks hands by raw equity.** One realization factor per position
   means suited connectors are folded where solvers open them, and weak
-  offsuit high cards are opened instead (see Next §3).
+  offsuit high cards are opened instead (see Next §2).
 
 - **Cold-calling is nearly absent preflop.** Without overcalls, and with the
   flat caller folded whenever the opener calls a squeeze, flatting is too

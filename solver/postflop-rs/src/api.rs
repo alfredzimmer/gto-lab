@@ -251,10 +251,7 @@ fn collect(solver: &Solver, node: &Node, out: &mut Vec<NodeOut>, details: Option
     if let Node::Decision { player, actions, children, strat, path, lock, .. } = node {
         let a = *player;
         let h = solver.hands[a].len();
-        let mut sigma = Solver::average_strategy(&strat.read(), actions.len(), h);
-        if let Some(l) = lock {
-            l.apply(&mut sigma, h);
-        }
+        let sigma = shown_strategy(&strat.read(), lock.as_ref(), actions.len(), h);
         let (ev, equity) = match &details {
             Some((board, reach)) => {
                 (Some(solver.hand_evs(node, [&reach[0], &reach[1]])), Some(hand_equity(solver, board, reach)))
@@ -280,6 +277,15 @@ fn collect(solver: &Solver, node: &Node, out: &mut Vec<NodeOut>, details: Option
             collect(solver, c, out, next); // stops at chance nodes: starting street only
         }
     }
+}
+
+/// The strategy a node reports: the average strategy, with any lock applied.
+fn shown_strategy(strat: &[f32], lock: Option<&crate::tree::Lock>, na: usize, h: usize) -> Vec<f32> {
+    let mut sigma = Solver::average_strategy(strat, na, h);
+    if let Some(l) = lock {
+        l.apply(&mut sigma, h);
+    }
+    sigma
 }
 
 /// Equity per hand (solver hand order) vs the opponent's reach-weighted
@@ -517,6 +523,38 @@ impl Session {
             self.trace.push(Report { iteration: t, seconds: 0.0, bb, pct_pot: pct });
         }
         self.done = true;
+    }
+
+    /// A cheap look at the solve so far: the root decision's average
+    /// strategy only, with no EV or equity passes, in the output schema
+    /// (`nodes` holds just the root; `ev` and `br` are zeros). For showing
+    /// the strategy while the solve runs. `nodes` is empty if the root
+    /// isn't a decision.
+    pub fn preview_json(&self) -> String {
+        let mut nodes = Vec::new();
+        if let Node::Decision { player, actions, strat, path, lock, .. } = &self.solver.root {
+            let h = self.solver.hands[*player].len();
+            let sigma = shown_strategy(&strat.read(), lock.as_ref(), actions.len(), h);
+            nodes.push(NodeOut {
+                path: path.clone(),
+                player: *player,
+                actions: actions.clone(),
+                strategy: (0..actions.len()).map(|k| sigma[k * h..(k + 1) * h].to_vec()).collect(),
+                ev: None,
+                equity: None,
+            });
+        }
+        let out = Output {
+            iterations: self.solver.iterations,
+            seconds: 0.0,
+            exploitability: &self.trace,
+            br: [0.0; 2],
+            ev: [0.0; 2],
+            hands: [self.solver.hands[0].combo.clone(), self.solver.hands[1].combo.clone()],
+            nodes,
+            tree: self.stats,
+        };
+        serde_json::to_string(&out).expect("serialize output")
     }
 
     /// The solution as JSON (same schema the CLI writes).

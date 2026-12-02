@@ -713,6 +713,24 @@ mod tests {
     }
 
     #[test]
+    fn preview_is_the_outputs_root_node() {
+        let (w0, w1) = (weights(7, 1326), weights(8, 1326));
+        let mut s = session("Kh9d5c2sJh", &w0, &w1, r#","node_details":true"#);
+        s.step(30);
+        let p: serde_json::Value = serde_json::from_str(&s.preview_json()).unwrap();
+        let o: serde_json::Value = serde_json::from_str(&s.output_json(0.0)).unwrap();
+        let nodes = p["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        let root = &o["nodes"][0];
+        for k in ["path", "player", "actions", "strategy"] {
+            assert_eq!(nodes[0][k], root[k], "{k}");
+        }
+        assert!(nodes[0].get("ev").is_none(), "preview skips the EV pass");
+        assert_eq!(p["hands"], o["hands"]);
+        assert_eq!(p["iterations"], o["iterations"]);
+    }
+
+    #[test]
     fn checkpoint_round_trip() {
         let (w0, w1) = (weights(5, 1326), weights(6, 1326));
         for extra in ["", r#","compress":true"#] {

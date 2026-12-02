@@ -18,6 +18,11 @@
  * Messages out:
  *   { id, type: "plan", threads, bytes, tree }      before the first iteration
  *   { id, type: "progress", iteration, pct_pot }    pct_pot null between readings
+ *   { id, type: "preview", output }                 the root decision's strategy
+ *                                                   so far (solver JSON, root
+ *                                                   node only, no EVs), at
+ *                                                   most every PREVIEW_MS,
+ *                                                   between iterations
  *   { id, type: "done", output }                    solver JSON (string), with
  *                                                   the bet tree used added
  *   { id, type: "error", message }
@@ -42,6 +47,11 @@ const BUDGET_MT = 1.7e9;
 const BUDGET_ST = 0.9e9;
 /** Storage beyond which a solve can't fit in 4 GB of WebAssembly memory. */
 const HARD_LIMIT = 3.2e9;
+
+/** Least time between a running solve's root-strategy previews (sent
+ * between iterations, so a slow iteration spaces them further). Each preview
+ * only normalizes the root's strategy sums, so it costs next to nothing. */
+const PREVIEW_MS = 1500;
 
 const origin = self.location.origin;
 
@@ -166,6 +176,7 @@ async function solve(
     await yieldNow();
     if (current !== id) return;
     solver = new lib.WasmSolver(JSON.stringify({ ...spec, bet_tree: tree }));
+    let lastPreview = Date.now();
     while (!solver.done()) {
       if (current !== id) return;
       if (finishing.has(id)) {
@@ -193,6 +204,15 @@ async function solve(
           iteration: solver.iterations(),
           pct_pot: null,
         });
+      if (!solver.done() && Date.now() - lastPreview >= PREVIEW_MS) {
+        lastPreview = Date.now();
+        const pv = solver.preview();
+        self.postMessage({
+          id,
+          type: "preview",
+          output: `{"bet_tree":${JSON.stringify(tree)},${pv.slice(1)}`,
+        });
+      }
       await yieldNow();
     }
     const out = solver.output();
