@@ -29,6 +29,10 @@ class StreetSizes:
     bets: tuple[float, ...]
     raises: tuple[float, ...]
     bet_all_in: bool
+    # Offer all-in as a raise alongside the sized raises (a sized raise that
+    # reaches the stack is all-in either way). With no sized raises and this
+    # False, the street has no raises at all.
+    raise_all_in: bool = True
 
 
 @dataclass(frozen=True)
@@ -44,7 +48,10 @@ class BetTree:
     def from_dict(cls, d: dict) -> "BetTree":
         streets = {
             name: StreetSizes(
-                tuple(s["bets"]), tuple(s["raises"]), bool(s.get("bet_all_in", False))
+                tuple(s["bets"]),
+                tuple(s["raises"]),
+                bool(s.get("bet_all_in", False)),
+                bool(s.get("raise_all_in", True)),
             )
             for name, s in d["streets"].items()
         }
@@ -127,7 +134,8 @@ def _actions(s: _State, pot: float, stack: float, bt: BetTree):
         if remaining > facing + EPS and s.n_bets <= bt.max_raises:
             for m in sizes.raises:
                 add_aggressive(m * s.street_inv[o] - s.street_inv[p])
-            add_aggressive(remaining)
+            if sizes.raise_all_in:
+                add_aggressive(remaining)
     return out
 
 

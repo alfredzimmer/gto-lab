@@ -15,7 +15,13 @@
  */
 
 import type { BetTree, IndexedSolution, PostflopSolution } from "./postflop";
-import { indexSolution, reachAlong, streetContrib } from "./postflop";
+import {
+  boardCards,
+  indexSolution,
+  reachAlong,
+  streetContrib,
+} from "./postflop";
+import { FLOP_TREES, RESOLVE_TREE } from "./trees";
 
 /** Card encoding shared by the browser-side solver helpers (deuce first). */
 export const RANKS = "23456789TJQKA";
@@ -59,6 +65,85 @@ export interface SolveSpec {
   target_pct_pot: number;
   /** also return per-hand EV and equity at every node */
   node_details?: boolean;
+  /** 16-bit regret/strategy storage: half the memory (flop trees) */
+  compress?: boolean;
+}
+
+const RANKS_HI = "AKQJT98765432";
+
+/** "AKs"-style class label of a two-card combo string like "Ah Kh" / "AhKh". */
+function classLabel(a: string, b: string): string {
+  const [hi, lo] =
+    RANKS_HI.indexOf(a[0]) <= RANKS_HI.indexOf(b[0]) ? [a, b] : [b, a];
+  if (hi[0] === lo[0]) return hi[0] + lo[0];
+  return hi[0] + lo[0] + (hi[1] === lo[1] ? "s" : "o");
+}
+
+/** Per-class weights (in `classes` order) spread onto the 1326 combos. */
+export function classesToCombos(
+  weights: number[],
+  classes: string[],
+): number[] {
+  const idx = new Map(classes.map((c, i) => [c, i]));
+  return COMBO_STRINGS.map((h) => {
+    const i = idx.get(classLabel(h.slice(0, 2), h.slice(2, 4)));
+    return i === undefined ? 0 : weights[i];
+  });
+}
+
+/** What a flop solve needs to know about the pot. */
+export interface FlopSpot {
+  id: string;
+  matchup: string;
+  pot_type: string;
+  oop: string;
+  ip: string;
+  pot: number;
+  stack: number;
+}
+
+/**
+ * Solver input for `flop` in `spot`, from each player's per-class preflop
+ * range. The worker picks the tree (see trees.ts); `bet_tree` here is the
+ * richest candidate. 16-bit storage keeps big trees in memory.
+ */
+export function flopSpec(
+  spot: FlopSpot,
+  ranges: [number[], number[]],
+  classes: string[],
+  flop: string,
+  opts: { iterations?: number; target_pct_pot?: number } = {},
+): SolveSpec {
+  const cards = boardCards(flop);
+  if (cards.length !== 3 || new Set(cards).size !== 3)
+    throw new Error(`${flop} isn't a flop of three different cards`);
+  const dead = new Set(cards.map(cardInt));
+  const weights = ranges.map((r) => {
+    const w = classesToCombos(r, classes);
+    COMBO_STRINGS.forEach((h, i) => {
+      if (dead.has(cardInt(h.slice(0, 2))) || dead.has(cardInt(h.slice(2, 4))))
+        w[i] = 0;
+    });
+    return w;
+  });
+  for (const p of [0, 1] as const)
+    if (!weights[p].some((x) => x > 0))
+      throw new Error(
+        `${p === 0 ? spot.oop : spot.ip} has no hands on this flop.`,
+      );
+  return {
+    board: flop,
+    pot: spot.pot,
+    stack: spot.stack,
+    oop: weights[0],
+    ip: weights[1],
+    bet_tree: FLOP_TREES[0],
+    iterations: opts.iterations ?? 500,
+    report_every: 10,
+    target_pct_pot: opts.target_pct_pot ?? 0.5,
+    compress: true,
+    node_details: true,
+  };
 }
 
 /**
@@ -105,7 +190,7 @@ export function nextStreetSpec(
     stack: s.sol.spot.stack - put,
     oop: weights[0],
     ip: weights[1],
-    bet_tree: s.sol.bet_tree,
+    bet_tree: RESOLVE_TREE,
     iterations: opts.iterations ?? 400,
     report_every: 25,
     target_pct_pot: opts.target_pct_pot ?? 0.5,
@@ -115,6 +200,8 @@ export function nextStreetSpec(
 
 /** The solver's CLI/WASM output schema (subset used here). */
 export interface SolverOutput {
+  /** added by the browser worker: the tree it solved with */
+  bet_tree?: BetTree;
   iterations: number;
   exploitability: { iteration: number; pct_pot: number }[];
   ev: [number, number];
@@ -128,11 +215,20 @@ export function toSolution(
   spec: SolveSpec,
   out: SolverOutput,
 ): IndexedSolution {
+  return solutionFrom(parent.sol.spot, spec, out);
+}
+
+/** Wrap a solver output (flop, turn or river) in the flop-library schema. */
+export function solutionFrom(
+  spot: PostflopSolution["spot"],
+  spec: SolveSpec,
+  out: SolverOutput,
+): IndexedSolution {
   const last = out.exploitability[out.exploitability.length - 1];
   const sol: PostflopSolution = {
-    spot: { ...parent.sol.spot, pot: spec.pot, stack: spec.stack },
+    spot: { ...spot, pot: spec.pot, stack: spec.stack },
     flop: spec.board,
-    bet_tree: spec.bet_tree,
+    bet_tree: out.bet_tree ?? spec.bet_tree,
     iterations: out.iterations,
     exploitability_pct_pot: last ? last.pct_pot : Number.NaN,
     ev: out.ev,

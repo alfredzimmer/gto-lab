@@ -113,6 +113,21 @@ def test_default_tree_shape():
     assert counts["chance"] == 0 and counts["decision"] > 0
 
 
+def test_raise_all_in_option():
+    """raise_all_in=False drops the all-in raise (default keeps it); with no
+    sized raises either, the street has no raises."""
+    board = parse_board("As Ks Qd 7h 2c")
+
+    def facing_bet(river: dict) -> list[str]:
+        bt = BetTree.from_dict({"streets": {"river": river}, "max_raises": 1})
+        root = build_tree(board, pot=10, stack=100, bet_tree=bt)
+        return root.children[root.actions.index("b5")].actions
+
+    assert facing_bet({"bets": [0.5], "raises": [3]}) == ["f", "c", "r15", "a100"]
+    assert facing_bet({"bets": [0.5], "raises": [3], "raise_all_in": False}) == ["f", "c", "r15"]
+    assert facing_bet({"bets": [0.5], "raises": [], "raise_all_in": False}) == ["f", "c"]
+
+
 RIVER_OOP = "22, 33, 44, 55, 66, 77, 88, 99, TT, JJ, A2s, A3s, A4s, A5s, A9s, ATs, AJs, AQs, KJs, KTs, QJs, QTs, JTs, T9s, 98s, 87s, 76s, 65s, AJo, AQo, KQo, KJo, QJo, JTo"
 RIVER_IP = "QQ, KK, AA, 99, 88, 77, 66, AKs, AQs, AJs, ATs, KQs, KJs, QJs, JTs, T9s, 98s, AKo, AQo, AJo, KQo, KJo"
 

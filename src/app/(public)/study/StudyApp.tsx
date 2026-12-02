@@ -2,9 +2,12 @@
 
 /**
  * One continuous study line, preflop through the river (docs/design/08):
- * walk preflop; when the hand reaches a solved flop pot, deal a flop from the
- * library and keep going; when a street's action closes, deal the next card
- * and it is re-solved in the browser (WASM). Rewind from any card.
+ * walk preflop (or jump straight to any heads-up pot with the spot picker);
+ * when the hand reaches the flop, deal any flop. Flops in the precomputed
+ * library load instantly; every other flop, in every pot, is solved in the
+ * browser (WASM, multithreaded when the page is cross-origin isolated). When
+ * a street's action closes, deal the next card and it is re-solved the same
+ * way. Rewind from any card.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -13,7 +16,6 @@ import {
   ActionLine,
   EquityChart,
   type EquitySeries,
-  CardChip,
   CardPicker,
   type GridAction,
   type GridCell,
@@ -58,17 +60,20 @@ import {
 } from "@/lib/gto/preflop";
 import { COMBOS_PER_KIND, handClasses } from "@/lib/gto/ranges";
 import {
-  type FlopTable,
   canonicalize,
   loadFlopTable,
-  nearestSolved,
   relabelSolution,
   suitMapBetween,
 } from "@/lib/gto/flops";
+import {
+  BuildFlopDialog,
+  CommonFlopsDialog,
+} from "@/components/study/FlopDialogs";
 import { type EquityCurve, equityCurve } from "@/lib/gto/equity-chart";
 import {
   type EquityOutput,
   SolveCancelled,
+  type SolvePlan,
   rangeEquityInBrowser,
   solveInBrowser,
 } from "@/lib/gto/solver-client";
@@ -76,10 +81,15 @@ import {
   COMBO_STRINGS,
   type SolveSpec,
   cardInt,
+  cardStr,
   comboIndex,
+  flopSpec,
   nextStreetSpec,
+  solutionFrom,
   toSolution,
 } from "@/lib/gto/streets";
+import { FLOP_TREES } from "@/lib/gto/trees";
+import { describeLine } from "@/lib/gto/preflop";
 
 const CLASSES = handClasses();
 const STREET_NAME: Record<number, string> = {
@@ -89,6 +99,8 @@ const STREET_NAME: Record<number, string> = {
 };
 /** Re-solves stop at this exploitability (% of pot) or 400 iterations. */
 const RESOLVE_TARGET = 0.5;
+/** Browser flop solves stop here (or at 500 iterations, or when stopped). */
+const FLOP_TARGET = 0.5;
 /** Equity chart series colours: validated with the dataviz palette checker
  * (dark surface #0f1a1f: lightness band, CVD ΔE 13.1, contrast >= 3:1). */
 const EQ_COLORS = ["#cf7a33", "#2fa999"] as const; // OOP, IP
@@ -102,6 +114,8 @@ const PRESENCE: GridAction = {
 interface Street {
   sol: IndexedSolution;
   tokens: string[];
+  /** solved in this browser (not loaded from the library) */
+  browser?: boolean;
 }
 
 interface Solving {
@@ -109,7 +123,13 @@ interface Solving {
   card: string;
   iteration: number;
   pctPot: number | null;
+  target: number;
+  plan?: SolvePlan;
   error?: string;
+}
+
+function fmtBytes(b: number): string {
+  return b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
 }
 
 function preTaken(act: string): { text: string; color: string } {
@@ -133,17 +153,21 @@ export default function StudyApp() {
   const [indexFailed, setIndexFailed] = useState(false);
   const [pre, setPre] = useState<string[]>([]);
   // `flop` is the library file to load; `flopWanted` the user's own board
-  // when it's a suit relabelling of that file; `flopApprox` the user's board
-  // when only the nearest solved texture could be shown.
+  // when it's a suit relabelling of that file. Flops not in the library are
+  // solved in the browser (solveFlop) and don't use these.
   const [flop, setFlop] = useState<string | null>(null);
   const [flopWanted, setFlopWanted] = useState<string[] | null>(null);
-  const [flopApprox, setFlopApprox] = useState<string | null>(null);
-  const [flopPicks, setFlopPicks] = useState<string[]>([]);
-  const [flopTable, setFlopTable] = useState<FlopTable | null>(null);
+  const [flopDialog, setFlopDialog] = useState<"build" | "common" | null>(null);
+  const [flopSubset, setFlopSubset] = useState<string[] | null>(null);
+  const [flopSubsetError, setFlopSubsetError] = useState(false);
   const [flopError, setFlopError] = useState<string | null>(null);
   const [streets, setStreets] = useState<Street[]>([]);
   const [solving, setSolving] = useState<Solving | null>(null);
   const cancelSolve = useRef<(() => void) | null>(null);
+  const finishSolve = useRef<(() => void) | null>(null);
+  // Flops solved in this session, by spot and suit class: rewinding to a
+  // flop (or dealing an isomorphic one) doesn't solve it again.
+  const solvedFlops = useRef(new Map<string, IndexedSolution>());
   const [rangeSide, setRangeSide] = useState<0 | 1>(0);
 
   useEffect(() => {
@@ -166,10 +190,12 @@ export default function StudyApp() {
   );
 
   // Load the chosen library flop; ignore responses for a flop the user left.
+  // Only when a library file is chosen: clearing `flop` (e.g. to solve one in
+  // the browser) must not wipe streets or errors set alongside it.
   useEffect(() => {
+    if (!spot || !flop) return;
     setStreets([]);
     setFlopError(null);
-    if (!spot || !flop) return;
     let stale = false;
     loadSolution(spot.id, flop)
       .then((s) => {
@@ -185,59 +211,153 @@ export default function StudyApp() {
     };
   }, [spot, flop, flopWanted]);
 
-  /** Pick a flop: a solved file directly, or any 3 cards. */
+  /** Pick a library flop (`wanted`: the user's cards, if a relabelling). */
   const chooseFlop = useCallback(
-    (
-      file: string | null,
-      wanted: string[] | null = null,
-      approx: string | null = null,
-    ) => {
+    (file: string | null, wanted: string[] | null = null) => {
       setFlop(file);
       setFlopWanted(wanted);
-      setFlopApprox(approx);
-      setFlopPicks([]);
     },
     [],
-  );
-  const dealAnyFlop = useCallback(
-    async (cards: string[]) => {
-      if (!spot) return;
-      const byCanon = new Map(
-        spotFlops.map((e) => [canonicalize(boardCards(e.flop)).canon, e.flop]),
-      );
-      const { canon } = canonicalize(cards);
-      const exact = byCanon.get(canon);
-      if (exact) return chooseFlop(exact, cards);
-      // The texture table is only needed for non-exact flops: load on first use.
-      let table = flopTable;
-      if (!table) {
-        try {
-          table = await loadFlopTable();
-          setFlopTable(table);
-        } catch {
-          setFlopPicks([]);
-          return setFlopError(
-            `${cards.join(" ")} isn't solved and the texture table couldn't load, so there's no nearest board to show.`,
-          );
-        }
-      }
-      const near = nearestSolved(table, canon, [...byCanon.keys()]);
-      if (near)
-        return chooseFlop(byCanon.get(near) ?? null, null, cards.join(""));
-      setFlopPicks([]);
-      setFlopError(
-        `${cards.join(" ")} isn't solved and no solved flop is close enough to show.`,
-      );
-    },
-    [spot, spotFlops, flopTable, chooseFlop],
   );
 
   const stopSolve = useCallback(() => {
     cancelSolve.current?.();
     cancelSolve.current = null;
+    finishSolve.current = null;
     setSolving(null);
   }, []);
   useEffect(() => () => cancelSolve.current?.(), []);
+
+  /** Solve `cards` for the current pot in the browser (or reuse a solve). */
+  const solveFlop = useCallback(
+    (cards: string[]) => {
+      if (!spot || !tree) return;
+      stopSolve();
+      chooseFlop(null);
+      setFlopError(null);
+      const { canon } = canonicalize(cards);
+      const key = `${spot.id}|${canon}`;
+      const show = (s: IndexedSolution) => {
+        const shown =
+          s.sol.flop === cards.join("")
+            ? s
+            : relabelSolution(s, suitMapBetween(boardCards(s.sol.flop), cards));
+        setStreets([{ sol: shown, tokens: [], browser: true }]);
+      };
+      const known = solvedFlops.current.get(key);
+      if (known) return show(known);
+      const reach = preReach(tree, pre);
+      let spec: SolveSpec;
+      try {
+        spec = flopSpec(
+          spot,
+          [reach[spot.oop], reach[spot.ip]],
+          tree.data.classes,
+          cards.join(""),
+          { target_pct_pot: FLOP_TARGET },
+        );
+      } catch (e) {
+        return setFlopError((e as Error).message);
+      }
+      const card = cards.join(" ");
+      setSolving({
+        street: "Flop",
+        card,
+        iteration: 0,
+        pctPot: null,
+        target: FLOP_TARGET,
+      });
+      const job = solveInBrowser(
+        spec,
+        (p) =>
+          setSolving((s) =>
+            s
+              ? { ...s, iteration: p.iteration, pctPot: p.pct_pot ?? s.pctPot }
+              : s,
+          ),
+        {
+          trees: FLOP_TREES,
+          onPlan: (plan) => setSolving((s) => (s ? { ...s, plan } : s)),
+        },
+      );
+      let stoppedEarly = false;
+      cancelSolve.current = job.cancel;
+      finishSolve.current = () => {
+        stoppedEarly = true;
+        job.finish();
+      };
+      job.result
+        .then((out) => {
+          cancelSolve.current = null;
+          finishSolve.current = null;
+          const sol = solutionFrom(spot, spec, out);
+          // Keep solves that ended on their own (target or iteration cap):
+          // after "stop & show", picking the flop again solves it properly.
+          if (!stoppedEarly) solvedFlops.current.set(key, sol);
+          setSolving(null);
+          show(sol);
+        })
+        .catch((e) => {
+          if (e instanceof SolveCancelled) return; // user moved on
+          setSolving((s) => (s ? { ...s, error: (e as Error).message } : s));
+        });
+    },
+    [spot, tree, pre, stopSolve, chooseFlop],
+  );
+
+  /** Any 3 cards: the library file if this suit class is solved, else solve. */
+  const dealAnyFlop = useCallback(
+    (cards: string[]) => {
+      if (!spot) return;
+      setFlopDialog(null);
+      const byCanon = new Map(
+        spotFlops.map((e) => [canonicalize(boardCards(e.flop)).canon, e.flop]),
+      );
+      const exact = byCanon.get(canonicalize(cards).canon);
+      if (exact) {
+        stopSolve();
+        return chooseFlop(exact, cards);
+      }
+      solveFlop(cards);
+    },
+    [spot, spotFlops, chooseFlop, solveFlop, stopSolve],
+  );
+  const randomFlop = useCallback(() => {
+    const picks: string[] = [];
+    while (picks.length < 3) {
+      const c = cardStr(Math.floor(Math.random() * 52));
+      if (!picks.includes(c)) picks.push(c);
+    }
+    dealAnyFlop(picks);
+  }, [dealAnyFlop]);
+  // Load the representative flops when Common flops opens; a failure is
+  // shown in the dialog and retried the next time it opens.
+  useEffect(() => {
+    if (flopDialog !== "common" || flopSubset) return;
+    let stale = false;
+    setFlopSubsetError(false);
+    loadFlopTable()
+      .then((t) => !stale && setFlopSubset(t.subset))
+      .catch(() => !stale && setFlopSubsetError(true));
+    return () => {
+      stale = true;
+    };
+  }, [flopDialog, flopSubset]);
+  const closeFlopDialog = useCallback(() => setFlopDialog(null), []);
+
+  /** Jump straight to a heads-up pot: its preflop line, ready for a flop. */
+  const goToSpot = useCallback(
+    (id: string) => {
+      const s = tree?.data.spots.find((x) => x.id === id);
+      if (!s) return;
+      stopSolve();
+      setPre(s.path.split(" "));
+      chooseFlop(null);
+      setStreets([]);
+      setFlopError(null);
+    },
+    [tree, stopSolve, chooseFlop],
+  );
 
   const phase: "pre" | "pick" | "post" = !spot
     ? "pre"
@@ -383,7 +503,10 @@ export default function StudyApp() {
     if (cur?.tokens.length)
       return rewindStreet(streets.length - 1, cur.tokens.length - 1);
     if (streets.length > 1) return setStreets((ss) => ss.slice(0, -1));
-    if (flop) return chooseFlop(null);
+    if (streets.length === 1 || flop) {
+      setStreets([]);
+      return chooseFlop(null);
+    }
     setPre((p) => p.slice(0, -1));
   }, [solving, stopSolve, cur, streets.length, rewindStreet, flop, chooseFlop]);
   const reset = useCallback(() => rewindPre(0), [rewindPre]);
@@ -416,23 +539,37 @@ export default function StudyApp() {
           card,
           iteration: 0,
           pctPot: null,
+          target: RESOLVE_TARGET,
           error: (e as Error).message,
         });
       }
-      setSolving({ street, card, iteration: 0, pctPot: null });
-      const job = solveInBrowser(spec, (p) =>
-        setSolving((s) =>
-          s ? { ...s, iteration: p.iteration, pctPot: p.pct_pot } : s,
-        ),
+      setSolving({
+        street,
+        card,
+        iteration: 0,
+        pctPot: null,
+        target: RESOLVE_TARGET,
+      });
+      const job = solveInBrowser(
+        spec,
+        (p) =>
+          setSolving((s) =>
+            s
+              ? { ...s, iteration: p.iteration, pctPot: p.pct_pot ?? s.pctPot }
+              : s,
+          ),
+        { onPlan: (plan) => setSolving((s) => (s ? { ...s, plan } : s)) },
       );
       cancelSolve.current = job.cancel;
+      finishSolve.current = job.finish;
       job.result
         .then((out) => {
           cancelSolve.current = null;
+          finishSolve.current = null;
           setSolving(null);
           setStreets((ss) => [
             ...ss,
-            { sol: toSolution(cur.sol, spec, out), tokens: [] },
+            { sol: toSolution(cur.sol, spec, out), tokens: [], browser: true },
           ]);
         })
         .catch((e) => {
@@ -473,8 +610,10 @@ export default function StudyApp() {
       cards: cards.slice(prevLen),
       onRewind: () => {
         stopSolve();
-        if (si === 0) chooseFlop(null);
-        else setStreets((ss) => ss.slice(0, si));
+        if (si === 0) {
+          setStreets([]);
+          chooseFlop(null);
+        } else setStreets((ss) => ss.slice(0, si));
       },
     });
     st.tokens.forEach((t, i) => {
@@ -510,100 +649,95 @@ export default function StudyApp() {
         onPick={(a) => setPre((p) => [...p, `${pNode.position}:${a}`])}
       />
     );
-  } else if (phase === "pick" && spot) {
-    current = (
-      <div className="px-3 py-2 min-w-[220px]">
-        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
-          Deal the flop
-        </span>
-        {spotFlops.length === 0 ? (
-          <p className="mt-1 text-[12px] text-ink-2 max-w-[240px]">
-            {indexFailed
-              ? "Couldn't load the flop library. Reload to try again."
-              : spot.rare
-                ? "This pot almost never happens."
-                : "No solved flops for this pot yet."}
-          </p>
-        ) : (
-          <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[460px]">
-            {spotFlops.map((f) => (
-              <button
-                key={f.flop}
-                type="button"
-                onClick={() => chooseFlop(f.flop)}
-                aria-pressed={f.flop === flop && !flopWanted && !flopApprox}
-                aria-label={`Flop ${f.flop}, exploitability ${f.pct_pot.toFixed(2)}% of pot`}
-                className={`flex gap-0.5 rounded-chip p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  f.flop === flop && !flopWanted && !flopApprox
-                    ? "ring-1 ring-accent"
-                    : "hover:bg-surface-1"
-                }`}
-              >
-                {boardCards(f.flop).map((c) => (
-                  <CardChip key={c} card={c} size="sm" />
-                ))}
-              </button>
-            ))}
-          </div>
-        )}
-        {spotFlops.length > 0 && (
-          <div className="mt-2">
-            <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-ink-3">
-              Or any flop {flopPicks.length > 0 && `· ${flopPicks.join(" ")}`}
-            </span>
-            <div className="mt-1 w-[440px]">
-              <CardPicker
-                dead={new Set()}
-                selected={new Set(flopPicks)}
-                onPick={(c) => {
-                  const next = flopPicks.includes(c)
-                    ? flopPicks.filter((x) => x !== c)
-                    : [...flopPicks, c];
-                  if (next.length === 3) dealAnyFlop(next);
-                  else setFlopPicks(next);
-                }}
-              />
-            </div>
-          </div>
-        )}
-        {flop && !flopError && (
-          <p className="mt-1 text-[11px] text-ink-3">Loading flop…</p>
-        )}
-        {flopError && (
-          <p className="mt-1 text-[11px] text-warn max-w-[440px]">
-            {flopError}
-          </p>
-        )}
-      </div>
-    );
   } else if (solving) {
+    const isFlop = solving.street === "Flop";
     current = (
       <div className="px-3 py-2">
-        {solving.error && cur ? (
+        {solving.error ? (
           <>
             <p className="text-[12px] text-warn max-w-[440px]">
               Couldn&apos;t solve the {solving.street.toLowerCase()} (
               {solving.card}): {solving.error}
             </p>
-            <div className="mt-1.5 w-[440px]">
-              <CardPicker
-                dead={
-                  new Set([
-                    ...boardCards(cur.sol.sol.flop),
-                    ...(flopApprox ? boardCards(flopApprox) : []),
-                  ])
-                }
-                onPick={deal}
-              />
-            </div>
+            {isFlop ? (
+              <div className="mt-1.5 flex gap-1.5">
+                <TermButton onClick={() => setFlopDialog("build")}>
+                  Build a flop
+                </TermButton>
+                <TermButton onClick={() => setFlopDialog("common")}>
+                  Common flops
+                </TermButton>
+              </div>
+            ) : (
+              cur && (
+                <div className="mt-1.5 w-[440px]">
+                  <CardPicker
+                    dead={new Set(boardCards(cur.sol.sol.flop))}
+                    onPick={deal}
+                  />
+                </div>
+              )
+            )}
           </>
         ) : (
           <SolveProgressBar
             street={`${solving.street} ${solving.card}`}
             iteration={solving.iteration}
             pctPot={solving.pctPot}
-            target={RESOLVE_TARGET}
+            target={solving.target}
+            detail={
+              solving.plan
+                ? `${isFlop ? "Solving" : "Re-solving"} in your browser on ${solving.plan.threads} thread${solving.plan.threads === 1 ? "" : "s"} · ${fmtBytes(solving.plan.bytes)} · tree: ${describeBetTree(solving.plan.tree)}`
+                : "Starting the solver…"
+            }
+            onFinish={
+              solving.pctPot !== null
+                ? () => finishSolve.current?.()
+                : undefined
+            }
           />
+        )}
+      </div>
+    );
+  } else if (phase === "pick" && spot) {
+    current = (
+      <div className="px-3 py-2 min-w-[220px]">
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
+          Deal the flop
+        </span>
+        <div className="mt-1.5 flex items-center gap-1.5">
+          <TermButton onClick={() => setFlopDialog("build")}>
+            Build a flop
+          </TermButton>
+          <TermButton onClick={() => setFlopDialog("common")}>
+            Common flops
+          </TermButton>
+          <TermButton onClick={randomFlop}>Random</TermButton>
+        </div>
+        <p className="mt-1.5 text-[11px] text-ink-3 max-w-[360px]">
+          {spotFlops.length > 0
+            ? `${spotFlops.length} flop${spotFlops.length === 1 ? " is" : "s are"} precomputed for this pot; any other is solved in your browser.`
+            : "Any flop is solved in your browser, usually in 1–3 minutes."}
+        </p>
+        {spot.rare && (
+          <p className="mt-1 text-[11px] text-ink-2 max-w-[360px]">
+            This pot almost never happens; its preflop ranges rest on little
+            data.
+          </p>
+        )}
+        {indexFailed && (
+          <p className="mt-1 text-[11px] text-ink-2 max-w-[360px]">
+            Couldn&apos;t load the flop library; flops are still solved in your
+            browser.
+          </p>
+        )}
+        {flop && !flopError && (
+          <p className="mt-1 text-[11px] text-ink-3">Loading flop…</p>
+        )}
+        {flopError && (
+          <p className="mt-1 text-[11px] text-warn max-w-[360px]">
+            {flopError}
+          </p>
         )}
       </div>
     );
@@ -615,12 +749,7 @@ export default function StudyApp() {
         </span>
         <div className="mt-1.5 w-[440px]">
           <CardPicker
-            dead={
-              new Set([
-                ...boardCards(cur.sol.sol.flop),
-                ...(flopApprox ? boardCards(flopApprox) : []),
-              ])
-            }
+            dead={new Set(boardCards(cur.sol.sol.flop))}
             onPick={deal}
           />
         </div>
@@ -744,15 +873,6 @@ export default function StudyApp() {
         : "Preflop";
   const resolved = streets.length > 1;
 
-  // The approximation warning stays up for the whole hand, next to (not
-  // instead of) the regular notice.
-  const approxNotice =
-    phase === "post" && flopApprox && streets[0]
-      ? {
-          text: `${boardCards(flopApprox).join(" ")} isn't solved for this pot yet, so this shows the nearest solved texture, ${boardCards(streets[0].sol.sol.flop).join(" ")}. It's an approximation; later streets inherit it.`,
-          warn: true,
-        }
-      : null;
   let notice: { text: string; warn?: boolean } | null = null;
   if (pDecision && !pDecision.trained)
     notice = {
@@ -812,12 +932,24 @@ export default function StudyApp() {
         )}
         {phase === "post" && cur && (
           <Stat
-            label={resolved ? "Exploitability · re-solved" : "Exploitability"}
+            label={
+              resolved
+                ? "Exploitability · re-solved"
+                : cur.browser
+                  ? "Exploitability · solved here"
+                  : "Exploitability"
+            }
             value={`${cur.sol.sol.exploitability_pct_pot.toFixed(2)}% pot`}
             title="Exact exploitability of the current street's solution: what a perfect opponent could win against it, as a share of the pot. Lower is better. Turns and rivers are re-solved in your browser from the previous street's ranges."
           />
         )}
         <div className="ml-auto flex items-center gap-1">
+          <SpotPicker
+            spots={tree.data.spots}
+            value={spot?.id ?? ""}
+            onPick={goToSpot}
+          />
+          <span className="w-px h-5 bg-line mx-2" />
           <Label className="mr-1">Start</Label>
           {openers.map((p, i) => (
             <button
@@ -848,14 +980,6 @@ export default function StudyApp() {
         <ActionLine items={items} current={current} />
       </div>
 
-      {approxNotice && (
-        <div
-          role="alert"
-          className="shrink-0 px-4 py-2 text-[12px] bg-warn/10 text-warn"
-        >
-          {approxNotice.text}
-        </div>
-      )}
       {notice && (
         <div
           role={notice.warn ? "alert" : "status"}
@@ -914,6 +1038,28 @@ export default function StudyApp() {
         }
       />
 
+      {flopDialog === "build" && (
+        <BuildFlopDialog
+          onDeal={dealAnyFlop}
+          onClose={closeFlopDialog}
+          isInstant={(cards) => {
+            const canon = canonicalize(cards).canon;
+            return spotFlops.some(
+              (e) => canonicalize(boardCards(e.flop)).canon === canon,
+            );
+          }}
+        />
+      )}
+      {flopDialog === "common" && (
+        <CommonFlopsDialog
+          subset={flopSubset}
+          failed={flopSubsetError}
+          instant={spotFlops.map((e) => e.flop)}
+          onDeal={dealAnyFlop}
+          onClose={closeFlopDialog}
+        />
+      )}
+
       {/* Status bar */}
       <footer className="shrink-0 h-7 bg-surface-1 px-4 flex items-center gap-4 font-mono text-[10px] text-ink-3">
         <span className="flex items-center gap-1.5 text-accent">
@@ -927,6 +1073,9 @@ export default function StudyApp() {
         </span>
         {phase === "post" && cur && (
           <span>Tree: {describeBetTree(cur.sol.sol.bet_tree)}</span>
+        )}
+        {phase === "post" && streets[0]?.browser && (
+          <span>Flop solved in browser (WASM)</span>
         )}
         {resolved && <span>Turn/river re-solved in browser (WASM)</span>}
         <span className="ml-auto">Fill height = share of hand in range</span>
@@ -1057,6 +1206,74 @@ function StudyBody({
   );
 }
 
+const POT_ORDER: Record<string, number> = { srp: 0, "3bp": 1, "4bp": 2 };
+const POT_NAME: Record<string, string> = {
+  srp: "single-raised",
+  "3bp": "3-bet pot",
+  "4bp": "4-bet pot",
+};
+
+/** Every heads-up pot the preflop solution reaches, grouped by position pair. */
+function SpotPicker({
+  spots,
+  value,
+  onPick,
+}: {
+  spots: PreflopTree["data"]["spots"];
+  value: string;
+  onPick: (id: string) => void;
+}) {
+  const groups = useMemo(() => {
+    const order = ["UTG", "HJ", "CO", "BTN", "SB", "BB"];
+    const by = new Map<string, typeof spots>();
+    for (const s of spots) {
+      // Earlier seat first: "UTG vs BB", "BTN vs SB", "SB vs BB".
+      const pair = [s.oop, s.ip].sort(
+        (a, b) => order.indexOf(a) - order.indexOf(b),
+      );
+      const k = `${pair[0]} vs ${pair[1]}`;
+      by.set(k, [...(by.get(k) ?? []), s]);
+    }
+    return [...by.entries()]
+      .sort(([a], [b]) => {
+        const [a0, a1] = a.split(" vs ").map((p) => order.indexOf(p));
+        const [b0, b1] = b.split(" vs ").map((p) => order.indexOf(p));
+        return a0 - b0 || a1 - b1;
+      })
+      .map(([k, ss]) => ({
+        label: k,
+        spots: [...ss].sort(
+          (x, y) =>
+            POT_ORDER[x.pot_type] - POT_ORDER[y.pot_type] ||
+            Number(x.rare) - Number(y.rare),
+        ),
+      }));
+  }, [spots]);
+  return (
+    <label className="flex items-center gap-1.5">
+      <Label>Spot</Label>
+      <select
+        value={value}
+        onChange={(e) => e.target.value && onPick(e.target.value)}
+        className="font-mono text-[11px] bg-surface-2 text-ink rounded-chip px-1.5 py-1 max-w-[260px] outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <option value="">Choose a heads-up pot…</option>
+        {groups.map((g) => (
+          <optgroup key={g.label} label={g.label}>
+            {g.spots.map((s) => (
+              <option key={s.id} value={s.id}>
+                {POT_NAME[s.pot_type] ?? s.pot_type} ·{" "}
+                {describeLine(s.path.split(" "))}
+                {s.rare ? " (rare)" : ""}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function TermButton({
   children,
   onClick,
@@ -1064,7 +1281,7 @@ function TermButton({
 }: {
   children: React.ReactNode;
   onClick: () => void;
-  disabled: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
