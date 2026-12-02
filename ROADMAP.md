@@ -1,17 +1,17 @@
 # Roadmap
 
-_Last updated 2026-12-01. Measured numbers and how they were produced:
+_Last updated 2026-12-02. Measured numbers and how they were produced:
 [`solver/VERIFICATION.md`](solver/VERIFICATION.md)._
 
 ## Direction
 
-The site serves one Deep CFR network over all of heads-up 100bb NLHE. On the
-v4 run, multi-seed LBR showed that more training stopped lowering
-exploitability (0.7–1.6 bb/hand); the limit is the network's approximation
-error. The shipped v5 model can only be checked with LBR, which is a lower
-bound with no exact figure. It also gives users only two positions to study.
+The site first served one Deep CFR network over heads-up 100bb NLHE. More
+training stopped lowering its exploitability (LBR 0.7–1.6 bb/hand, limited by
+the network's approximation error), LBR gave no exact figure, and it covered
+only two positions. It was retired on 2026-12-02 (removed with its ONNX
+runtime; see git history).
 
-The new design is the one commercial study tools use:
+The design now is the one commercial study tools use:
 
 1. **Preflop:** solve ranges for every 6-max position.
 2. **Postflop:** solve each spot (position pair × pot type × flop) as its own
@@ -175,4 +175,5 @@ Then:
   river node, e.g. turn/river suit isomorphism or pruning near-zero-weight combos.
 - Grade decisions by EV loss against the tabular solution, reusing the
   existing EV-loss grading.
-- Retire the Deep CFR network (`/ranges`) once Study covers its use.
+- ~~Retire the Deep CFR network (`/ranges`).~~ Done 2026-12-02: removed with
+  ONNX, torch and the training/LBR code.
