@@ -5,175 +5,141 @@ _Last updated 2026-12-02. Measured numbers and how they were produced:
 
 ## Direction
 
-The site first served one Deep CFR network over heads-up 100bb NLHE. More
-training stopped lowering its exploitability (LBR 0.7–1.6 bb/hand, limited by
-the network's approximation error), LBR gave no exact figure, and it covered
-only two positions. It was retired on 2026-12-02 (removed with its ONNX
-runtime; see git history).
+GTO Lab is a study tool for 6-max 100bb cash, built the way commercial study
+tools are:
 
-The design now is the one commercial study tools use:
+1. **Preflop:** solved ranges for every position and line.
+2. **Postflop:** every heads-up pot the preflop solution reaches, solved as
+   its own game with **exact tabular CFR** on a small, fixed bet tree. Every
+   solution reports its exact exploitability.
 
-1. **Preflop:** solve ranges for every 6-max position.
-2. **Postflop:** solve each spot (position pair × pot type × flop) as its own
-   game with **exact tabular CFR**. Every spot gets an exact exploitability
-   number.
+The site first served one Deep CFR network over heads-up NLHE. Its
+exploitability stopped improving with training (LBR 0.7–1.6 bb/hand), LBR gave
+no exact figure, and it covered two positions. It was retired on 2026-12-02;
+see git history.
 
-A small, fixed bet tree is what keeps step 2 tractable.
+## Where it stands
 
-## Status
+| Area | Status |
+|---|---|
+| Preflop solver | Done. DCFR over 169 classes, ~2 min. Realization factors are placeholders; no overcalls (see Known limits). |
+| Postflop solver | Done. numpy reference + Rust port (parity-tested), suit isomorphism, optional 16-bit storage, node locking, per-hand EV/equity, rake, checkpoints. |
+| In-browser solver | Done. Multithreaded WebAssembly; any flop in any pot in ~1–3 min, turns/rivers in seconds. |
+| Flop library | 101 flops for BTN vs BB single-raised pot (the 95-flop representative subset + 6). Other pots solve in the browser. |
+| Study page | Done. All 85 heads-up pots (15 position pairs × SRP / 3-bet / 4-bet), any flop, preflop to river, spot picker, persistent action line. |
+| Tests | Rust, pytest, Jest, Playwright e2e of the study page; all in CI. |
 
-| Phase | What | Status |
-|---|---|---|
-| 0 | Remove the MCP server, `/agents` page and rate limiting | done (#14) |
-| 1 | Fixed bet tree as config | done (#15) |
-| 2 | Tabular postflop solver: numpy reference + native Rust port | done (#15, #16); flop speed below target |
-| 3 | 6-max preflop solver + postflop spot export | done (#17); realization factors are placeholders |
-| 4 | Precomputed spot library | started: BTN vs BB single-raised pot on 6 flops; every other flop is solved in the browser |
-| 5 | Product: show the solutions in the app | Study covers every heads-up pot (85) and any flop, preflop to river |
+## Built
 
-## Done
+### Bet trees
 
-### Phase 1: bet tree
+- Default tree (`solver/poker_solver/postflop/bet_tree.json`): flop 33% / 75%,
+  turn 66%, river 75% / all-in; raises to 3× or all-in; 2 raises per street.
+- Library tree (`library_tree.json`): flop 33% / 75%, turn 66%, river 75%; one
+  raise per street. About half the default tree.
+- Browser trees (`src/lib/gto/trees.ts`): the solver estimates memory and
+  takes the richest tree that fits ~1.7 GB. 3-bet and 4-bet pots get the
+  library tree. Wide single-raised pots get `FLOP_LEAN`: library flop sizes
+  and raise, but no turn or river raises.
+- Rule for adding a size: it must measurably lower EV loss or
+  exploitability.
 
-`solver/poker_solver/postflop/bet_tree.json`, read by both postflop solvers.
+### Postflop solver
 
-| Street | Bets | Raises |
-|---|---|---|
-| Flop | 33%, 75% | to 3× or all-in |
-| Turn | 66% | to 3× or all-in |
-| River | 75%, all-in | to 3× or all-in |
+- Range-vs-range Discounted CFR with exact best response, exact card removal
+  and deal weights. DCFR schedule from `b-inary/postflop-solver` (α 1.5, β 0.5,
+  γ 3, averages restarted at powers of 4); ideas only, no code (it's AGPL).
+- `postflop-rs/`: native (rayon) and WebAssembly builds of the same code.
+  - The threaded WASM build runs rayon on Web Workers over shared memory and
+    needs the COOP/COEP headers.
+  - A chunked, per-thread-caching allocator keeps it fast: 3-bet flop setup
+    17.6 s → 0.2 s, 0.35 s/iteration on 9 threads.
+- Validation: brute-force terminals, a closed-form river equilibrium,
+  Rust/Python parity, reference-solver accuracy tests, convergence tests.
 
-At most 2 raises per street. Rule for adding a size: it must give a measurable
-drop in EV loss or exploitability.
+### Preflop solver
 
-### Phase 2: postflop solver
+- DCFR over 169 hand classes: open, 3-bet, squeeze, 4-bet, jam. Every flop is
+  heads-up. Exact card removal between the two players in a pot.
+- Called pots are valued by equity realization.
+- Exports every heads-up pot that reaches the flop (85) with both ranges.
 
-- `poker_solver/postflop/`: numpy reference. Range-vs-range Discounted CFR,
-  exact best response, exact card removal and deal weights.
-- `postflop-rs/`: Rust port with the same algorithm. Parity-tested against the
-  reference, deterministic, multithreaded over chance nodes.
-- DCFR schedule: the one `b-inary/postflop-solver` uses (α 1.5, β 0.5, γ 3,
-  strategy average restarted at powers of 4). At equal iteration counts it
-  gives 8–20% lower exploitability on our turn benchmark and ~14% on the
-  flop. Ideas come from that project; no code does (it is AGPL, this repo is
-  MIT).
-- Validation: brute-force terminal values, a closed-form polarized river
-  equilibrium, Rust/Python parity, convergence tests.
+### Study page (`/study`)
 
-Flop speed: about 2% pot after 150 iterations at 5.5–7 s each. The target
-("a flop in minutes to under 0.5% pot") is **not met yet**; see the Phase 4
-prerequisites. Full measurements: `solver/VERIFICATION.md`.
+- Walk the preflop line or jump to any pot with the spot picker.
+- Deal a flop: Build a flop, Common flops (representative textures,
+  precomputed ones marked) or Random.
+  - Library flops (and suit relabellings of them) load instantly.
+  - Others solve in the browser, with live progress and Stop & show.
+- Deal turns and rivers: each street is re-solved from the previous street's
+  reach.
+- The action line keeps the rest of the hand when you go back. Undo removes
+  actions.
+- Per-hand strategy, EV and equity; range-vs-range equity chart.
 
-### Phase 3: 6-max preflop
+### Measured in the browser (M5, 9 threads)
 
-- `poker_solver/preflop/`: DCFR over 169 hand classes.
-- **Tree:** open, 3-bet, squeeze, 4-bet, jam. Every flop is heads-up.
-- **Equity:** all-in equity from `equity169`, with exact card removal between
-  the two players in each pot.
-- **Called pots:** valued by equity realization.
-- **Result:** converges in ~2 min with realistic, position-ordered opening
-  ranges (numbers in `solver/VERIFICATION.md`).
-- **Exported spots:** every heads-up pot that reaches the flop (85; 66
-  regular, 19 flagged `rare`) with both ranges, in `preflop_6max.json`.
-
-Known limits:
-- **Cold-calling is nearly absent.** With no overcalls, and the flat caller
-  folded whenever the opener calls a squeeze, flatting is too costly: CO/HJ/BTN
-  cold-calls of HJ/CO opens and HJ/CO cold-calls of UTG come out at 0 combos,
-  and SB flats the button with ~5 (BTN still flats UTG 4.4%). Those 18 pots'
-  flops use labelled typical ranges (`src/lib/gto/practical.ts`). The fix is
-  a preflop tree with overcalls or 3-way pots, which needs 3-way equities.
-- The realization factors (by pot type and position) are placeholders.
-- Folded players' blockers are ignored.
-- No limps, overcalls or cold 4-bets.
-- With 3+ players CFR has no Nash guarantee. NashConv is the convergence
-  measure.
+| Spot | Result |
+|---|---|
+| BTN vs BB SRP, K♦8♥3♣ | 0.40% pot in 66 s |
+| SB vs BB SRP, K♥7♦2♣ (widest ranges) | 0.48% pot in 81 s |
+| 4-bet pot | under 0.5% pot in ~3 s |
+| Turn / river re-solve | seconds |
 
 ## Next
 
-### Phase 4: spot library
+In priority order.
 
-**Started.** `solver/scripts/build_postflop_library.py` solves spots × flops
-natively and writes `public/data/postflop/`. It uses a leaner library tree,
-`poker_solver/postflop/library_tree.json`:
-- flop 33% / 75%, turn 66%, river 75%;
-- one raise per street (3× or all-in).
+### 1. Make solves feel instant (no compute cost)
 
-That is about half the default tree. On K♥7♦2♣, BTN vs BB single-raised pot
-(BB 893 combos vs BTN 440), it reached **0.43% pot in 8.3 minutes**, which
-meets the original target.
+- **Remember solves in the browser** (IndexedDB), so a flop solved once
+  loads instantly afterwards.
+- **Show the strategy while solving.** The current iterate is usable after a
+  few seconds and sharpens as it converges.
 
-The first batch is BTN vs BB single-raised pot on six flops of different
-textures. More spots and flops are a matter of compute time.
+### 2. Precompute more of the flop library (needs a go-ahead on cost)
 
-**Turn and river: re-solved in the browser.**
-- The native solver also builds to WebAssembly (`solver/postflop-rs`, `wasm`
-  feature).
-- When a street's action closes and the user deals a card, the next street
-  is solved as a subgame in a Web Worker, from each player's reach in the
-  previous solution.
-- Measured on K♥7♦2♣ after bet-call:
-  - 4♠ turn: 0.41% pot in under 15 s;
-  - A♦ river: 0.38% pot in about 4 s.
-- Caveat: re-solving with ranges fixed by the earlier street is the standard
-  approach, but it isn't guaranteed to match a full-game solve. Each re-solve
+- Every pot × ~100–184 representative flops: about 15,600 solves, ~400
+  machine-hours on rented CPUs (a few hundred dollars), ~2 GB of static
+  files. All 1,755 flop classes is ~10× that.
+- `build_postflop_library.py --shard i/N` already splits a batch across
+  machines. Each needs ~12 GB RAM and 10+ cores.
+- Turns and rivers stay solved in the browser.
+
+### 3. A better preflop model
+
+- **Fit realization factors** from postflop solves: the solver now outputs
+  per-hand EV. Then re-solve preflop with the fitted factors.
+- **Overcalls / 3-way pots**, so cold-calling has real value. This needs
+  3-way equities. It would retire the typical ranges in
+  `src/lib/gto/practical.ts`.
+
+### 4. Training
+
+- A preflop trainer graded against the solved strategy.
+- Postflop decisions graded by EV loss against the solution.
+
+### 5. Solution quality in the browser
+
+- **Turn/river re-solves to ~0.1% pot** instead of 0.5%. It costs seconds per
+  street, and frequencies of near-indifferent hands become more stable.
+- **Turn and river raises in single-raised pots.** This needs less memory per
+  river node, e.g. pruning near-zero-weight combos.
+
+## Known limits
+
+- **Cold-calling is nearly absent preflop.** Without overcalls, and with the
+  flat caller folded whenever the opener calls a squeeze, flatting is too
+  costly. CO/HJ/BTN cold-calls of HJ/CO opens and HJ/CO cold-calls of UTG
+  come out at 0 combos, and SB flats the button with ~5. Those 18 pots'
+  flops use labelled typical ranges (`src/lib/gto/practical.ts`). BTN still
+  flats UTG with 4.4%.
+- **Placeholder realization factors**; folded players' blockers are ignored;
+  no limps or cold 4-bets. With 3+ players CFR has no Nash guarantee, so
+  NashConv is the convergence measure.
+- **Re-solving** later streets from the earlier street's ranges is standard
+  practice but isn't guaranteed to match a full-game solve. Each re-solve
   reports its own exploitability.
-
-**Any flop in any pot, solved in the browser (2026-12-01).**
-- All 85 heads-up pots (15 position pairs × SRP / 3-bet / 4-bet) take any
-  flop. The flop is solved in a Web Worker on a multithreaded WASM build
-  (rayon over shared memory; needs the COOP/COEP headers).
-- Memory sets the tree. The worker estimates storage and takes the richest
-  tree in `src/lib/gto/trees.ts` that fits ~1.7 GB, using 16-bit regrets and
-  strategy sums. 3-bet and 4-bet pots get the library tree. Wide
-  single-raised pots get `FLOP_LEAN`: flop sizes and raise as the library,
-  but no turn or river raises.
-- Typical solve: 1–3 minutes to 0.5% pot on an M5 (numbers in
-  `solver/VERIFICATION.md`). Users can stop early and see the solution so far.
-- Library flops still load instantly and exactly. The nearest-texture
-  approximation below is no longer used by the UI.
-
-**Any flop (library approximation, superseded).**
-- Flops are grouped into 1,755 suit-canonical classes, using the same rule in
-  Python and TypeScript (tested on all 22,100 flops).
-- A class that's solved shows exactly, relabelled into the user's suits.
-- Other flops show the nearest solved texture, labelled as an approximation.
-- The library's 95-flop subset is chosen by frequency-weighted k-medoids over
-  texture features. The BTN vs BB batch started 2026-11-30, at about 13 h on
-  one laptop.
-- Full coverage (all 1,755 classes for the main ~10 pots) needs rented CPUs.
-  Use `--shard i/N`. Running it needs the user's go-ahead on cost.
-
-Remaining prerequisites, in order:
-
-1. **Flop solve speed.** Steps, in expected order of payoff:
-   - allocation-free traversal (per-thread scratch buffers);
-   - suit isomorphism at chance nodes. Saves ~25% on two-tone flops and more
-     on monotone; nothing on rainbow;
-   - 16-bit regret and strategy storage, which halves memory;
-   - better thread scaling (parallelism stops improving at ~4 threads today).
-2. **Fit realization factors** from postflop solves. This needs per-hand EV
-   output from the native solver. Re-solve preflop with the fitted factors.
-
-Then:
-- **Coverage:** the exported spots × about 100 representative flops.
-- **Storage:** precompute offline and store compressed static files. Flop
-  and turn strategies are stored. River strategies are either solved on
-  demand in a WASM build of the native solver, or stored only for common
-  runouts.
-
-### Phase 5: product
-
-- Done: `/preflop` shows the 6-max preflop solution. Pick a position, walk the
-  line and see the acting player's range and strategy on the 13×13 grid.
-- Practice and Play (heads-up Deep CFR model) were removed on 2026-11-30 to focus
-  the product on Study.
-- Next, without waiting for Phase 4: a preflop trainer mode graded against
-  the solver, then turn and river spots (fast enough to solve already).
-- ~~Spot picker (positions, pot type, flop) in `/study`.~~ Done.
-- Richer browser trees for single-raised pots (turn raises): needs less memory per
-  river node, e.g. turn/river suit isomorphism or pruning near-zero-weight combos.
-- Grade decisions by EV loss against the tabular solution, reusing the
-  existing EV-loss grading.
-- ~~Retire the Deep CFR network (`/ranges`).~~ Done 2026-12-02: removed with
-  ONNX, torch and the training/LBR code.
+- **Browser memory:** WebAssembly stops at 4 GB, which sets the richest
+  single-raised-pot tree. Without cross-origin isolation the solver runs on
+  one thread (~5× slower).
