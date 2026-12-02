@@ -101,7 +101,7 @@ const MIN_SHIFT: u32 = 4;
 const MAX_SHIFT: u32 = 16;
 const CLASSES: usize = (MAX_SHIFT - MIN_SHIFT + 1) as usize;
 /// Most cached bytes per class per thread before blocks go back to the heap.
-const CACHE_BYTES: usize = 4 << 20;
+const CACHE_BYTES: usize = 1 << 20;
 /// Alignment every cached block gets (dlmalloc's own minimum is 8 or 16).
 const CACHE_ALIGN: usize = 16;
 
@@ -113,6 +113,17 @@ thread_local! {
     // safe to use inside the allocator.
     static HEADS: [Cell<*mut Free>; CLASSES] = const { [const { Cell::new(ptr::null_mut()) }; CLASSES] };
     static COUNTS: [Cell<usize>; CLASSES] = const { [const { Cell::new(0) }; CLASSES] };
+}
+
+/// Whether this thread's TLS block is set up. wasm-bindgen starts a new
+/// thread by allocating its stack and TLS block *before* `__wasm_init_tls`,
+/// while `__tls_base` is still 0; touching HEADS then would read and write
+/// low memory that belongs to someone else. Taking a thread-local's address
+/// reads nothing, and with a zero base that address is just its small TLS
+/// offset, far below any real TLS block (which sits past the 1 MB stack).
+#[inline]
+fn tls_ready() -> bool {
+    HEADS.with(|h| h.as_ptr() as usize >= 1 << MAX_SHIFT)
 }
 
 /// Size class of a layout, if the cache serves it.
@@ -144,6 +155,11 @@ unsafe impl GlobalAlloc for WasmAlloc {
         let Some(c) = class(&l) else {
             return unsafe { self.heap_alloc(l.size(), l.align()) };
         };
+        // Before TLS is up, take a full class-sized block from the heap so it
+        // can still join a cache list when it's freed later.
+        if !tls_ready() {
+            return unsafe { self.heap_alloc(class_size(c), CACHE_ALIGN) };
+        }
         let cached = HEADS.with(|h| {
             let head = h[c].get();
             if head.is_null() {
@@ -173,6 +189,9 @@ unsafe impl GlobalAlloc for WasmAlloc {
         let Some(c) = class(&l) else {
             return unsafe { self.heap_free(p, l.size(), l.align()) };
         };
+        if !tls_ready() {
+            return unsafe { self.heap_free(p, class_size(c), CACHE_ALIGN) };
+        }
         let kept = COUNTS.with(|n| {
             if (n[c].get() + 1) * class_size(c) > CACHE_BYTES {
                 return false;

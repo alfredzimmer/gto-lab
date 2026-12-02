@@ -10,7 +10,10 @@ use crate::api::Session;
 use crate::cards::parse_board;
 
 /// Shared by every thread: in the threaded build a panic usually happens on
-/// a pool thread, and the solver worker is the one that reads it.
+/// a pool thread, and the solver worker is the one that reads it. (If the
+/// panicking pool thread traps while the solver worker waits in a rayon
+/// join, the worker can't read it at all; the page's watchdog in
+/// solver-client.ts replaces a worker that goes silent.)
 static LAST_PANIC: Mutex<String> = Mutex::new(String::new());
 
 /// Keep the panic message: a panic in WASM aborts with a bare "unreachable".
