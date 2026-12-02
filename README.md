@@ -11,7 +11,8 @@ The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app):
     as single-raised, 3-bet and 4-bet pots. Walk the line or jump there with the spot picker.
   - Any flop in any of those pots. Precomputed flops load instantly. Every other flop is
     solved in your browser by the solver compiled to multithreaded WebAssembly, usually
-    in 1–3 minutes, and kept there so it loads instantly next time. Turns and rivers
+    in 1–3 minutes, showing the strategy so far while it runs, and kept there so it
+    loads instantly next time. Turns and rivers
     are re-solved the same way once you deal the card.
     Each solution shows its exact exploitability.
   - A few pots the preflop solution almost never reaches (cold calls; see
