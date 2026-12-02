@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from poker_solver.games.hand_eval import evaluate7
+from poker_solver.postflop.hand_eval import evaluate7
 from poker_solver.postflop.cards import COMBOS
 from poker_solver.postflop.tree import BetTree, Chance, Decision, Terminal, build_tree
 

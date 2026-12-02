@@ -8,10 +8,8 @@ rank = card % 13 (0 = deuce ... 12 = ace), suit = card // 13.
   6 full house, 7 quads, 8 straight flush.
 
 Plain Python, no lookup tables: a showdown costs one pass over 7 cards.
-This is the training-loop hot path only through terminal nodes, which
-profiling shows is dwarfed by network forward passes, so clarity wins
-over a Cactus-Kev port here. (The TypeScript app keeps its own fast
-evaluator; this one exists so the Python game tree is self-contained.)
+The numpy reference solver ranks each combo once per board, so speed
+hardly matters here; the Rust solver has its own evaluator.
 """
 
 from collections import Counter

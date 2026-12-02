@@ -10,7 +10,7 @@ Checks:
 import numpy as np
 import pytest
 
-from poker_solver.games.hand_eval import evaluate7
+from poker_solver.postflop.hand_eval import evaluate7
 from poker_solver.postflop.cards import COMBOS, parse_board, parse_range
 from poker_solver.postflop.solver import PostflopSolver
 from poker_solver.postflop.tree import BetTree, Terminal, build_tree, count_nodes
