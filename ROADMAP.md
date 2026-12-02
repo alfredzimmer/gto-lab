@@ -146,6 +146,28 @@ In priority order.
 - **Turn and river raises in single-raised pots.** This needs less memory per
   river node, e.g. pruning near-zero-weight combos.
 
+### 6. Hand reviewer (requested 2026-12-02)
+
+A tracker for your own hands, in the style of
+[PokerTracker](https://www.pokertracker.com/), checked against the solver:
+
+- **Import hand histories idempotently.** Each hand is keyed by its site and
+  hand ID, so importing the same file twice, or overlapping exports, never
+  duplicates a hand. Start with one site's text format and add parsers per
+  site.
+- **Results graph.** A line of cumulative winnings (bb) over hands. Like
+  PokerTracker, it could also draw all-in-adjusted EV and the showdown and
+  non-showdown lines.
+- **Review each hand against the solution.** Open an imported hand in the study
+  line at its spot and flop, and see each decision's frequency and EV loss
+  (this shares the grading with §4).
+- **Open questions:**
+  - Which sites' formats to import first.
+  - Whether hands stay in the browser (IndexedDB, like stored solves) or need
+    accounts and a server. Browser-only is private and needs no backend.
+  - Only 6-max 100bb cash hands match the solved game. Other formats can be
+    graphed but not reviewed.
+
 ## Known limits
 
 - **Preflop ranks hands by raw equity.** One realization factor per position
