@@ -16,11 +16,6 @@ The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app):
   - A few pots the preflop solution almost never reaches (cold calls; see
     `src/lib/gto/practical.ts`) use a labelled typical range instead.
 
-The UI follows a written design process. [`docs/design/`](docs/design/) holds the
-requirements, brief, information architecture, tokens, tasks and design reviews.
-Round 2 (`08-redesign-terminal.md`) moved to a terminal style modelled on Hyperliquid
-and papertrade.
-
 The solver is a study-tool design: per-position 6-max preflop ranges over the 169 hand
 classes, plus exact tabular CFR on each postflop spot with a small, fixed bet tree.
 [`ROADMAP.md`](ROADMAP.md) has the status and what's next. (An earlier heads-up model

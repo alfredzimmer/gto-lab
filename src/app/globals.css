@@ -1,11 +1,11 @@
 @import "tailwindcss";
 
-/* Dark-only app (docs/design/01-grill-summary.md): `html` always carries
+/* Dark-only app: `html` always carries
    the `dark` class, so every `dark:` utility applies regardless of the OS
    setting. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Design tokens (docs/design/04-design-tokens.md). Each --color-* token is
+/* Design tokens. Each --color-* token is
    also a Tailwind utility: bg-surface-1, text-ink-2, border-line, ... */
 @theme {
   --font-sans: var(--font-geist-sans);

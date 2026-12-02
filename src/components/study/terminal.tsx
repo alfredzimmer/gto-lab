@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Terminal-style study components (docs/design/08-redesign-terminal.md):
+ * Terminal-style study components:
  * flush panels with 1px seams, uppercase mono micro-labels, dense tabular
  * numbers, one mint accent. Action colours are fills; action names are ink
  * text next to a swatch, so colour is never the only signal.

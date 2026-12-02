@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-/** Task-first navigation (docs/design/03-information-architecture.md). */
+/** Task-first navigation. */
 const NAV = [{ name: "Study", href: "/study" }] as const;
 
 export default function Header() {

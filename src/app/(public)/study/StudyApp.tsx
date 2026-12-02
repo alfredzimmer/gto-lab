@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * One continuous study line, preflop through the river (docs/design/08):
+ * One continuous study line, preflop through the river:
  * walk preflop (or jump straight to any heads-up pot with the spot picker);
  * when the hand reaches the flop, deal any flop. Flops in the precomputed
  * library load instantly; every other flop, in every pot, is solved in the
