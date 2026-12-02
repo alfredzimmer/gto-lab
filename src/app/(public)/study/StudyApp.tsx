@@ -218,6 +218,9 @@ export default function StudyApp() {
    * after the user moved on is ignored. */
   const flopRequest = useRef(0);
   const [rangeSide, setRangeSide] = useState<0 | 1>(0);
+  // While solving, the grid shows the strategy so far unless the user
+  // picked a player's range instead; each new solve starts on the strategy.
+  const [watchPreview, setWatchPreview] = useState(true);
 
   useEffect(() => {
     loadPreflopTree()
@@ -576,11 +579,15 @@ export default function StudyApp() {
     if (!previewSol || !node) return null;
     return {
       player: node.player,
-      iteration: previewSol.sol.iterations,
       grid: postflopGrid(previewSol, node, postReach(previewSol, [])),
       info: actionInfo(previewSol, [], node),
     };
   }, [previewSol]);
+  const solveKey = solving ? `${solving.street} ${solving.card}` : null;
+  useEffect(() => {
+    if (solveKey) setWatchPreview(true);
+  }, [solveKey]);
+  const showPreview = preview !== null && watchPreview;
 
   // Range-vs-range equity at the current postflop line (computed in WASM).
   const equityKey =
@@ -1034,7 +1041,7 @@ export default function StudyApp() {
     aggregate = sGrid.aggregate;
     totalCombos = sGrid.totalCombos;
     gridTitle = `${posNames[sNode.player]} range · ${sGrid.totalCombos.toFixed(0)} combos`;
-  } else if (preview) {
+  } else if (preview && showPreview) {
     // Solving: the acting player's strategy so far, sharpening as it runs.
     gridActions = preview.info.map((a) => ({
       token: a.token,
@@ -1044,7 +1051,7 @@ export default function StudyApp() {
     cells = preview.grid.cells;
     aggregate = preview.grid.aggregate;
     totalCombos = preview.grid.totalCombos;
-    gridTitle = `${posNames[preview.player]} strategy so far · it ${preview.iteration}`;
+    gridTitle = `${posNames[preview.player]} strategy so far`;
   } else if ((canDeal || solving) && cur && sReach) {
     // Dealing the next street: show each player's range at the closed line.
     const p = rangeSide;
@@ -1252,19 +1259,35 @@ export default function StudyApp() {
           (solving ? `Solving the ${solving.street.toLowerCase()}…` : "Range")
         }
         gridRight={
-          (phase === "pick" || canDeal || solving) && !preview ? (
+          phase === "pick" || canDeal || solving ? (
             <span className="flex gap-1">
-              {[0, 1].map((s) => (
+              {preview && (
                 <button
-                  key={s}
                   type="button"
-                  onClick={() => setRangeSide(s as 0 | 1)}
-                  aria-pressed={rangeSide === s}
-                  className={`px-2 rounded-chip ${rangeSide === s ? "bg-surface-2 text-ink" : "text-ink-3 hover:text-ink"}`}
+                  onClick={() => setWatchPreview(true)}
+                  aria-pressed={showPreview}
+                  className={`px-2 rounded-chip ${showPreview ? "bg-surface-2 text-ink" : "text-ink-3 hover:text-ink"}`}
                 >
-                  {posNames[s]}
+                  Strategy
                 </button>
-              ))}
+              )}
+              {[0, 1].map((s) => {
+                const on = !showPreview && rangeSide === s;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => {
+                      setRangeSide(s as 0 | 1);
+                      setWatchPreview(false);
+                    }}
+                    aria-pressed={on}
+                    className={`px-2 rounded-chip ${on ? "bg-surface-2 text-ink" : "text-ink-3 hover:text-ink"}`}
+                  >
+                    {posNames[s]}
+                  </button>
+                );
+              })}
             </span>
           ) : undefined
         }

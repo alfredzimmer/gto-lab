@@ -95,8 +95,9 @@ export function solveInBrowser(
   opts: {
     trees?: BetTree[];
     onPlan?: (p: SolvePlan) => void;
-    /** the root decision's strategy so far, every ~1.5 s while solving:
-     * `nodes` holds only the root and carries no EVs */
+    /** the root decision's strategy so far, at most every ~1.5 s, between
+     * iterations (a flop iteration can take seconds): `nodes` holds only
+     * the root and carries no EVs */
     onPreview?: (out: SolverOutput) => void;
   } = {},
 ): {

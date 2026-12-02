@@ -145,10 +145,22 @@ test("the strategy shows while solving; stop & show returns it", async ({
   await openSpot(page, "BTN-r2.5_BB-r10_BTN-c"); // 3-bet pot
   await buildFlop(page, ["Ks", "Qd", "5c"]);
   // Within seconds the grid shows BB's strategy so far, with its actions.
-  await expect(page.getByText(/BB strategy so far · it \d+/)).toBeVisible({
+  await expect(page.getByText("BB strategy so far")).toBeVisible({
     timeout: 60_000,
   });
-  await expect(page.getByText("Check", { exact: true }).first()).toBeVisible();
+  // The strategy panel (its title, not the grid's "Strategy" toggle).
+  const strategy = page.locator("section").filter({
+    has: page.locator("header > :first-child", { hasText: /^Strategy$/ }),
+  });
+  await expect(strategy.getByText("Check", { exact: true })).toBeVisible();
+  // The range toggle still works, and goes back to the strategy.
+  const toggle = page.locator("section").filter({
+    has: page.getByRole("button", { name: "Strategy", exact: true }),
+  });
+  await toggle.getByRole("button", { name: "BTN", exact: true }).click();
+  await expect(page.getByText(/BTN range/)).toBeVisible();
+  await toggle.getByRole("button", { name: "Strategy", exact: true }).click();
+  await expect(page.getByText("BB strategy so far")).toBeVisible();
   const stop = page.getByRole("button", { name: /Stop & show/i });
   await stop.click({ timeout: 120_000 });
   await expect(exploitability(page)).toContainText(/solved here/i);

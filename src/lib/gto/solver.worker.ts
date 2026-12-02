@@ -20,8 +20,9 @@
  *   { id, type: "progress", iteration, pct_pot }    pct_pot null between readings
  *   { id, type: "preview", output }                 the root decision's strategy
  *                                                   so far (solver JSON, root
- *                                                   node only, no EVs), every
- *                                                   PREVIEW_MS while solving
+ *                                                   node only, no EVs), at
+ *                                                   most every PREVIEW_MS,
+ *                                                   between iterations
  *   { id, type: "done", output }                    solver JSON (string), with
  *                                                   the bet tree used added
  *   { id, type: "error", message }
@@ -47,7 +48,8 @@ const BUDGET_ST = 0.9e9;
 /** Storage beyond which a solve can't fit in 4 GB of WebAssembly memory. */
 const HARD_LIMIT = 3.2e9;
 
-/** How often a running solve sends its root strategy so far. Each preview
+/** Least time between a running solve's root-strategy previews (sent
+ * between iterations, so a slow iteration spaces them further). Each preview
  * only normalizes the root's strategy sums, so it costs next to nothing. */
 const PREVIEW_MS = 1500;
 
