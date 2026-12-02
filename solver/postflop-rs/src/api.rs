@@ -210,7 +210,8 @@ pub struct TreeStats {
     pub chance: usize,
     pub terminal: usize,
     /// Bytes of regret + strategy-sum storage (the bulk of solver memory).
-    pub storage_bytes: usize,
+    /// u64: a flop tree can need over 4 GB, which overflows usize in WASM.
+    pub storage_bytes: u64,
 }
 
 #[derive(Serialize)]
@@ -236,7 +237,7 @@ fn count(node: &Node, s: &mut TreeStats, hands: [usize; 2], bytes_per_cell: usiz
         }
         Node::Decision { children, player, actions, .. } => {
             s.decision += 1;
-            s.storage_bytes += 2 * bytes_per_cell * actions.len() * hands[*player];
+            s.storage_bytes += (2 * bytes_per_cell * actions.len() * hands[*player]) as u64;
             for c in children {
                 count(c, s, hands, bytes_per_cell);
             }
@@ -467,7 +468,7 @@ impl Session {
 
     /// `write_checkpoint` into memory.
     pub fn checkpoint(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.stats.storage_bytes + 64);
+        let mut out = Vec::with_capacity(self.stats.storage_bytes as usize + 64);
         self.write_checkpoint(&mut out).expect("writing to memory");
         out
     }
