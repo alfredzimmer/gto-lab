@@ -108,8 +108,28 @@ In priority order.
 
 ### 3. A better preflop model
 
-- **Fit realization factors** from postflop solves: the solver now outputs
-  per-hand EV. Then re-solve preflop with the fitted factors.
+- **Per-hand realization factors, fitted from postflop solves.** Today one
+  factor per pot type and position (`game.py`: SRP 1.08 in position, 0.88
+  out) scales raw all-in equity, so preflop ranks hands by raw equity alone.
+  That favours offsuit high cards over suited connectors. BTN opens 37% and
+  folds 87s, 76s, 65s, 54s and 97s, but opens K6o and A2o–A9o. Against BB's
+  calling range, K6o has 56.4% equity and 76s 45.4%. Solvers open the
+  connectors, because they realize more than their equity (straights,
+  flushes, rarely dominated) while weak offsuit hands realize less. Plan:
+  1. For each hand class, compute the realized share of the pot from the
+     per-hand EVs of the 101 BTN vs BB library flops, weighted by flop
+     frequency. This gives one factor per class and position.
+  2. In `_hu_matrices`, use `e·R_i / (e·R_i + (1−e)·R_j)` with the class
+     factors instead of one constant.
+  3. Re-solve preflop and export. Check that 76s and 65s come in and K6o
+     drops out.
+  4. Iterate. New ranges change the postflop results, so refit until the
+     factors settle.
+
+  Only BTN vs BB single-raised pots have solved flops. Other pots need a
+  few native solves each, or borrow the BTN vs BB factors by position.
+  Every range on the site comes from this preflop solution, so this goes
+  first in this section.
 - **Overcalls / 3-way pots**, so cold-calling has real value. This needs
   3-way equities. It would retire the typical ranges in
   `src/lib/gto/practical.ts`.
@@ -126,7 +146,33 @@ In priority order.
 - **Turn and river raises in single-raised pots.** This needs less memory per
   river node, e.g. pruning near-zero-weight combos.
 
+### 6. Hand reviewer (requested 2026-12-02)
+
+A tracker for your own hands, in the style of
+[PokerTracker](https://www.pokertracker.com/), checked against the solver:
+
+- **Import hand histories idempotently.** Each hand is keyed by its site and
+  hand ID, so importing the same file twice, or overlapping exports, never
+  duplicates a hand. Start with one site's text format and add parsers per
+  site.
+- **Results graph.** A line of cumulative winnings (bb) over hands. Like
+  PokerTracker, it could also draw all-in-adjusted EV and the showdown and
+  non-showdown lines.
+- **Review each hand against the solution.** Open an imported hand in the study
+  line at its spot and flop, and see each decision's frequency and EV loss
+  (this shares the grading with §4).
+- **Open questions:**
+  - Which sites' formats to import first.
+  - Whether hands stay in the browser (IndexedDB, like stored solves) or need
+    accounts and a server. Browser-only is private and needs no backend.
+  - Only 6-max 100bb cash hands match the solved game. Other formats can be
+    graphed but not reviewed.
+
 ## Known limits
+
+- **Preflop ranks hands by raw equity.** One realization factor per position
+  means suited connectors are folded where solvers open them, and weak
+  offsuit high cards are opened instead (see Next §3).
 
 - **Cold-calling is nearly absent preflop.** Without overcalls, and with the
   flat caller folded whenever the opener calls a squeeze, flatting is too
