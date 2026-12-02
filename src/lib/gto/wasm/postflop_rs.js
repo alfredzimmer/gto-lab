@@ -62,6 +62,23 @@ export class WasmSolver {
         }
     }
     /**
+     * The root decision's strategy so far (see `Session::preview_json`):
+     * cheap enough to call between steps.
+     * @returns {string}
+     */
+    preview() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.wasmsolver_preview(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * Run up to `n` iterations; returns the exploitability reports taken
      * meanwhile as a JSON array.
      * @param {number} n

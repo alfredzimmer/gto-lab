@@ -133,6 +133,8 @@ interface Solving {
   target: number;
   plan?: SolvePlan;
   error?: string;
+  /** the root decision's strategy so far (root node only, no EVs) */
+  preview?: IndexedSolution;
 }
 
 function fmtBytes(b: number): string {
@@ -375,6 +377,10 @@ export default function StudyApp() {
           {
             trees: FLOP_TREES,
             onPlan: (plan) => setSolving((s) => (s ? { ...s, plan } : s)),
+            onPreview: (out) =>
+              setSolving((s) =>
+                s ? { ...s, preview: solutionFrom(spot, spec, out) } : s,
+              ),
           },
         );
         let stoppedEarly = false;
@@ -563,6 +569,18 @@ export default function StudyApp() {
     [cur, sNode],
   );
   const boardLen = cur ? cur.sol.sol.flop.length / 2 : 0;
+  // While a street solves: its first decision's strategy so far.
+  const previewSol = solving && !solving.error ? solving.preview : undefined;
+  const preview = useMemo(() => {
+    const node = previewSol?.sol.nodes[0];
+    if (!previewSol || !node) return null;
+    return {
+      player: node.player,
+      iteration: previewSol.sol.iterations,
+      grid: postflopGrid(previewSol, node, postReach(previewSol, [])),
+      info: actionInfo(previewSol, [], node),
+    };
+  }, [previewSol]);
 
   // Range-vs-range equity at the current postflop line (computed in WASM).
   const equityKey =
@@ -757,7 +775,13 @@ export default function StudyApp() {
               ? { ...s, iteration: p.iteration, pctPot: p.pct_pot ?? s.pctPot }
               : s,
           ),
-        { onPlan: (plan) => setSolving((s) => (s ? { ...s, plan } : s)) },
+        {
+          onPlan: (plan) => setSolving((s) => (s ? { ...s, plan } : s)),
+          onPreview: (out) =>
+            setSolving((s) =>
+              s ? { ...s, preview: toSolution(cur.sol, spec, out) } : s,
+            ),
+        },
       );
       cancelSolve.current = job.cancel;
       finishSolve.current = job.finish;
@@ -1010,6 +1034,17 @@ export default function StudyApp() {
     aggregate = sGrid.aggregate;
     totalCombos = sGrid.totalCombos;
     gridTitle = `${posNames[sNode.player]} range · ${sGrid.totalCombos.toFixed(0)} combos`;
+  } else if (preview) {
+    // Solving: the acting player's strategy so far, sharpening as it runs.
+    gridActions = preview.info.map((a) => ({
+      token: a.token,
+      name: a.name,
+      color: a.color,
+    }));
+    cells = preview.grid.cells;
+    aggregate = preview.grid.aggregate;
+    totalCombos = preview.grid.totalCombos;
+    gridTitle = `${posNames[preview.player]} strategy so far · it ${preview.iteration}`;
   } else if ((canDeal || solving) && cur && sReach) {
     // Dealing the next street: show each player's range at the closed line.
     const p = rangeSide;
@@ -1217,7 +1252,7 @@ export default function StudyApp() {
           (solving ? `Solving the ${solving.street.toLowerCase()}…` : "Range")
         }
         gridRight={
-          phase === "pick" || canDeal || solving ? (
+          (phase === "pick" || canDeal || solving) && !preview ? (
             <span className="flex gap-1">
               {[0, 1].map((s) => (
                 <button

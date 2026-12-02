@@ -65,6 +65,12 @@ impl WasmSolver {
         self.session.solver.iterations
     }
 
+    /// The root decision's strategy so far (see `Session::preview_json`):
+    /// cheap enough to call between steps.
+    pub fn preview(&self) -> String {
+        self.session.preview_json()
+    }
+
     /// The solution, in the CLI's output schema.
     pub fn output(&self) -> String {
         self.session.output_json(0.0)

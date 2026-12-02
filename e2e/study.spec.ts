@@ -139,9 +139,16 @@ test("a flop solved once loads instantly after a reload, in any suits", async ({
   expect(errors).toEqual([]);
 });
 
-test("stop & show returns the solution so far", async ({ page }) => {
+test("the strategy shows while solving; stop & show returns it", async ({
+  page,
+}) => {
   await openSpot(page, "BTN-r2.5_BB-r10_BTN-c"); // 3-bet pot
   await buildFlop(page, ["Ks", "Qd", "5c"]);
+  // Within seconds the grid shows BB's strategy so far, with its actions.
+  await expect(page.getByText(/BB strategy so far · it \d+/)).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(page.getByText("Check", { exact: true }).first()).toBeVisible();
   const stop = page.getByRole("button", { name: /Stop & show/i });
   await stop.click({ timeout: 120_000 });
   await expect(exploitability(page)).toContainText(/solved here/i);

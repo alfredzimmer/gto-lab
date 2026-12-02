@@ -87,12 +87,18 @@ function cancelRunning() {
  * Solve `spec` in the browser. With `trees` (richest first), the worker
  * picks the first whose storage fits its memory budget; the result's
  * `bet_tree` says which. `finish()` stops early and resolves with the
- * solution so far.
+ * solution so far. `onPreview` gets the root's strategy as it converges.
  */
 export function solveInBrowser(
   spec: SolveSpec,
   onProgress: (p: SolveProgress) => void,
-  opts: { trees?: BetTree[]; onPlan?: (p: SolvePlan) => void } = {},
+  opts: {
+    trees?: BetTree[];
+    onPlan?: (p: SolvePlan) => void;
+    /** the root decision's strategy so far, every ~1.5 s while solving:
+     * `nodes` holds only the root and carries no EVs */
+    onPreview?: (out: SolverOutput) => void;
+  } = {},
 ): {
   result: Promise<SolverOutput & { bet_tree: BetTree }>;
   cancel: () => void;
@@ -107,6 +113,10 @@ export function solveInBrowser(
       handlers.set(id, (m) => {
         if (m.type === "plan") {
           opts.onPlan?.(m as unknown as SolvePlan);
+          return;
+        }
+        if (m.type === "preview") {
+          opts.onPreview?.(JSON.parse(m.output as string));
           return;
         }
         if (m.type === "progress") {
