@@ -129,7 +129,7 @@ test("other pages load cleanly under cross-origin isolation", async ({
   page,
 }) => {
   const errors = watchErrors(page);
-  for (const path of ["/", "/ranges", "/preflop"]) {
+  for (const path of ["/", "/preflop"]) {
     const res = await page.goto(path);
     expect(res?.ok()).toBe(true);
     await page.waitForLoadState("networkidle");

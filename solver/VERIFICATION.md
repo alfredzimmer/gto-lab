@@ -2,7 +2,7 @@
 
 The checked-in record of correctness and exploitability evidence. Every number
 here is reproducible from the command or test named next to it. Update this
-file when a solver changes or a new model is shipped.
+file when a solver changes.
 
 ## How to reproduce
 
@@ -12,17 +12,13 @@ cargo build --release --manifest-path postflop-rs/Cargo.toml   # native solver
 .venv/bin/python -m pytest -v          # all solver tests (native ones need the build)
 .venv/bin/python scripts/solve_spot.py ...      # postflop convergence trace
 .venv/bin/python scripts/solve_preflop.py ...   # preflop NashConv trace
-.venv/bin/python scripts/flush_probe.py
-# Multi-seed LBR (v4 table: 2000 hands; v5 headline: 1000 hands)
-for s in 0 1 2 3 4; do
-  .venv/bin/python scripts/lbr_eval.py <ckpt> --hands 2000 --runouts 200 --seed $s
-done
 cd ..
-pnpm test && pnpm run check:onnx      # app + ONNX runtime check
+pnpm test                              # app unit tests, incl. the WASM solver
+pnpm build && pnpm test:e2e            # study page end to end (Playwright)
 ```
 
-Test status (2026-11-30): `solver/tests/` 56 passed (including 6 native parity
-tests), frontend `pnpm test` 77 passed.
+Test status (2026-12-02): `solver/tests/` 62 passed, frontend `pnpm test` 39
+passed, `pnpm test:e2e` 8 passed.
 
 ---
 
@@ -168,113 +164,32 @@ Two modelling bugs were found and fixed on the way:
 
 ---
 
-## Shipped heads-up model (Deep CFR, `public/models/holdem_strategy.onnx`)
-
-### Currently shipped: `holdem_v5` iteration 75
-
-The v5 game adds a 2×-pot overbet to v4's sizes. Selected by 5-seed,
-1000-hand LBR (commit `cd98433`):
-
-| Check | Result |
-|---|---|
-| LBR | −0.22 ± 0.23 bb/hand: the exploiter loses on net |
-| Flush probe | PASS (TVD 0.222, suit rotation 0) |
-| Limped-flop jam rate | 3.7% |
-
-LBR is a lower bound with a limited exploiter, so a negative score means it
-finds no leak. It does not mean the model is unexploitable.
-
-**The v5 and v4 LBR numbers can't be compared.** v4's figures came from an
-exploiter with no overbet, while v5's exploiter can overbet. The hand counts
-also differ (1000 vs 2000 per seed). LBR noise is large: the seed-to-seed
-spread is about ±1 bb/hand at 2000 hands. Only compare checkpoints that were
-measured with the same exploiter and seeds, ideally on the same dealt hands.
-
-### Why the project moved to tabular solving
-
-The full v4 run (400 iterations, about 3 h) showed that **exploitability
-does not fall with more Deep CFR training**. Multi-seed LBR wandered between
-0.7 and 1.6 bb/hand, so the average strategy converges to a fixed point
-limited by the network's approximation error. 5 seeds × 2000 hands each:
-
-| Checkpoint | Mean LBR (± SE over 5 seeds) |
-|---|---|
-| `holdem_v4/ckpt_it50` | +0.93 ± 0.21 |
-| `holdem_v4/ckpt_it100` | **+0.67 ± 0.20** (shipped before v5) |
-| `holdem_v4/ckpt_it200` | +1.32 ± 0.17 |
-| `holdem_v4/ckpt_it300` | +1.56 ± 0.31 |
-| `holdem_v4/ckpt_it400` | +0.94 ± 0.17 |
-| `holdem_v3/checkpoint` (it240) | +2.26 ± 0.20 |
-
-Single-seed LBR is too noisy to rank checkpoints: the same checkpoint scored
-+0.44, +1.44 and +0.62 on three seeds. Always average across seeds.
-
-### Suit canonicalization (flush awareness)
-
-**Problem.** The raw one-hot card encoding gave the network no suit
-symmetry. Before the fix, flush draws played almost like same-rank bricks
-(TVD 0.03–0.10), and the same nut flush in different suits differed by up
-to 0.32 TVD.
-
-**Fix.** `HoldemGame.infoset_features` and its TypeScript twin relabel suits
-into a canonical order before encoding. This is the suit isomorphism
-symmetry of NLHE.
-
-**Guards:**
-- `tests/test_holdem.py`: features are identical under all 24 suit
-  permutations, and flush relevance is preserved.
-- `src/lib/gto/holdem.test.ts`: the same two properties.
-- The parity vectors still match bit for bit.
-
-**Acceptance gate.** `scripts/flush_probe.py` requires flush-sensitivity TVD
-≥ 0.15 and suit-rotation TVD = 0. Passing it is necessary but not sufficient;
-LBR is the quality check.
-
----
-
 ## Exact-equilibrium games (CFR machinery)
 
-Computed with `TabularCFR` / `DeepCFR` and exact `exploitability()`:
+Computed with `TabularCFR` and exact `exploitability()`:
 
 | Game | Method | Iterations | Result |
 |---|---|---|---|
 | Kuhn | Tabular CFR | 20,000 | game value −0.05646 (closed form −1/18 = −0.05556); exploitability 0.00322 |
 | Leduc | Tabular CFR | 1,000 | exploitability 0.05378 |
-| Kuhn | Deep CFR (64×2) | 20 × 200 traversals | exploitability 0.05199 |
-| Leduc | Deep CFR (128×3) | 20 × 300 traversals | exploitability 0.91662 (small test budget; uniform random ≈ 4.7) |
 
-**Micro Hold'em** (`games/holdem_micro.py`): heads-up 10bb shove/fold on a
-fixed board, using the real `evaluate7`. Tabular CFR reaches exploitability
-0.000734, against 0.781746 for uniform random.
-
-## ONNX round-trip
-
-- **Python** (`tests/test_export_onnx.py`): PyTorch and ONNX Runtime outputs
-  match to 1e-5 on 256 infosets.
-- **Runtime check** (`pnpm run check:onnx`): runs the shipped `.onnx` through
-  `onnxruntime-node` on 20 real infosets and checks shape, finiteness and
-  normalization. This is a plain Node script because Jest's per-file V8
-  contexts break `onnxruntime-node`'s typed arrays.
+The earlier heads-up model (Deep CFR, served via ONNX, checked only with LBR)
+was retired on 2026-12-02. Its measurements and the reasons the project moved
+to tabular solving are in this file's history before that date.
 
 ## CI
 
 `.github/workflows/test.yml`:
 - **Solver job:** builds the native postflop solver, then runs
   `solver/tests/`.
-- **Frontend job:** runs `pnpm test` and `pnpm run check:onnx`.
+- **Frontend job:** lint, typecheck, `pnpm test`, `next build`, then the
+  Playwright e2e suite against the production build.
 
 ## Known gaps
 
-- **Shipped model:** exact best response is out of reach for the full
-  4-street game. LBR is the only signal, and it is a lower bound.
-- **LBR calibration:** `test_lbr.py` checks LBR only against a uniform-random
-  policy, never against an exact value. Calibrating it on micro Hold'em would
-  first need LBR made generic: `LBRPolicy`/`RangeTracker` are tied to
-  `HoldemGame`'s state.
-- **Micro Hold'em coverage:** it checks the CFR and best-response code on
-  Hold'em's real showdown logic, but with a fixed board and 10bb stacks. It
-  does not cover the 100bb, 4-street dynamics.
-- **Postflop:** flop solves take too long for a spot library (see Speed).
+- **Postflop:** a full flop library for every pot needs rented compute; the
+  browser solves the rest (see Speed and "In the browser").
 - **Preflop:** the realization factors are placeholders, folded players'
   blockers are ignored, and limps, overcalls and cold 4-bets are not
-  modelled.
+  modelled. Without overcalls cold-calling almost vanishes; those pots use
+  labelled typical ranges (`src/lib/gto/practical.ts`).

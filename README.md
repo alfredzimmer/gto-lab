@@ -13,18 +13,19 @@ The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app):
     solved in your browser by the solver compiled to multithreaded WebAssembly, usually
     in 1–3 minutes. Turns and rivers are re-solved the same way once you deal the card.
     Each solution shows its exact exploitability.
-- **HU model** explorer (`/ranges`): the older heads-up 100bb strategy learned by Deep CFR
-  (Brown et al. 2019), running in your browser via ONNX.
+  - A few pots the preflop solution almost never reaches (cold calls; see
+    `src/lib/gto/practical.ts`) use a labelled typical range instead.
 
 The UI follows a written design process. [`docs/design/`](docs/design/) holds the
 requirements, brief, information architecture, tokens, tasks and design reviews.
 Round 2 (`08-redesign-terminal.md`) moved to a terminal style modelled on Hyperliquid
 and papertrade.
 
-The solver is moving to a study-tool design: per-position 6-max preflop ranges, plus
-exact tabular CFR on each postflop spot with a small, fixed bet tree. Phases 0–3 of
-[`ROADMAP.md`](ROADMAP.md) are built (bet tree, postflop solver, native port, preflop solver),
-and the browser now solves any flop in any heads-up pot.
+The solver is a study-tool design: per-position 6-max preflop ranges over the 169 hand
+classes, plus exact tabular CFR on each postflop spot with a small, fixed bet tree.
+[`ROADMAP.md`](ROADMAP.md) has the status and what's next. (An earlier heads-up model
+trained with Deep CFR and served through ONNX was retired on 2026-12-02; it's in the git
+history before that date.)
 
 ## Getting started
 
@@ -33,7 +34,9 @@ pnpm install
 pnpm dev
 ```
 
-The app loads the committed model at `public/models/holdem_strategy.onnx`.
+Everything the app needs is committed: the preflop solution and flop library
+(`public/data/`) and the WebAssembly solver (`public/wasm/`). No Rust or Python is needed
+to run it.
 
 ## What's in `solver/`
 
@@ -42,7 +45,7 @@ The app loads the committed model at `public/models/holdem_strategy.onnx`.
 | `poker_solver/postflop/` | Range-vs-range postflop solver: Discounted CFR with exact best response. Bet tree in `bet_tree.json`. numpy reference implementation. |
 | `postflop-rs/` | Native Rust port of the postflop solver (same algorithm, parity-tested). Needed for flop-sized trees. Also builds `equity169`, the preflop equity table tool. |
 | `poker_solver/preflop/` | 6-max preflop solver over the 169 hand classes. Exports ranges for every heads-up postflop spot (`preflop_6max.json`). |
-| `poker_solver/cfr/`, `games/`, `eval/` | Deep CFR, tabular CFR and exploitability for the shipped heads-up model, with Kuhn, Leduc and micro-Hold'em validation games. |
+| `poker_solver/cfr/`, `games/` | Tabular CFR and exact exploitability, checked against the known Kuhn and Leduc equilibria; `games/hand_eval.py` is the 7-card evaluator the postflop solver uses. |
 
 How each piece is validated, with measured numbers: [`solver/VERIFICATION.md`](solver/VERIFICATION.md).
 
@@ -101,7 +104,7 @@ worker falls back to the single-threaded build.
   95-flop subset chosen by frequency-weighted k-medoids over those features.
 - **Any flop in the app:**
   - a flop that is a suit relabelling of a solved one is shown exactly, in the user's suits;
-  - any other flop shows the nearest solved texture, labelled as an approximation.
+  - any other flop is solved in the browser.
 - **Many machines:** split one batch with `--shard i/N`. Run `--shard 0/N` … `--shard N-1/N`
   on N machines, then copy every `public/data/postflop/<spot>/` back to one place. The index
   rebuilds itself on the next run. Each machine needs about 12 GB RAM, 10+ cores and Rust
@@ -121,26 +124,15 @@ Each exported spot (for example `BTN-r2.5_BB-c`, a single-raised pot from a butt
 carries both ranges, the pot and the stack. `poker_solver.preflop.classes.to_combos` turns
 a range into the 1326 combo weights the postflop solver takes.
 
-### Retrain the shipped heads-up model
-
-```bash
-.venv/bin/python scripts/train_holdem.py --out runs/holdem_vN
-.venv/bin/python scripts/lbr_eval.py runs/holdem_vN/checkpoint.pt
-.venv/bin/python scripts/export_onnx.py runs/holdem_vN/checkpoint.pt \
-    --out ../public/models/holdem_strategy.onnx
-```
-
-That model's abstraction is heads-up 100bb over 4 streets, with bets of ½-pot, pot, 2× pot and all-in and
-at most 3 bets or raises per street. The TypeScript engine and feature encoder in `src/lib/gto/` are
-parity-tested against the Python training engine, using `src/lib/gto/parity-vectors*.json`.
-
 ## Testing
 
-- App: `pnpm test` (includes the TS/Python parity suite) and `pnpm run check:onnx`.
+- App: `pnpm test` (unit tests, including the WASM solver), `pnpm lint`, `pnpm typecheck`.
+- End to end: `pnpm build && pnpm test:e2e` runs the study page in a real browser
+  (Playwright; `PW_CHROME=1` uses your installed Chrome).
 - Solver: `cd solver && .venv/bin/python -m pytest tests/`. The native parity tests are
   skipped unless `postflop-rs` has been built. They refuse a binary older than its sources,
   so re-run `cargo build --release` after editing or switching branches.
-- CI (`.github/workflows/test.yml`) builds the native solver and runs both suites.
+- CI (`.github/workflows/test.yml`) builds the native solver and runs all of the above.
 
 ## License
 
