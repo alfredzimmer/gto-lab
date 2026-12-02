@@ -156,3 +156,25 @@ def test_web_export_is_in_sync():
     expected = mod.web_payload(json.loads((root / "poker_solver/preflop/preflop_6max.json").read_text()))
     actual = json.loads((root.parent / "public/data/preflop-6max.json").read_text())
     assert actual == expected
+
+
+def test_class_realization_reduces_to_constants(tmp_path):
+    """A fit whose factors equal the constants gives the same payoffs; a
+    class with no data takes its side's mean; other pot types are scaled."""
+    import json
+
+    r_oop = [0.88] * 169
+    r_oop[IDX["72o"]] = None  # no data: falls back to the mean
+    fit = {"pot_type": "srp", "R": {"ip": [1.08] * 169, "oop": r_oop}, "mean": {"ip": 1.08, "oop": 0.88}}
+    (tmp_path / "fit.json").write_text(json.dumps(fit))
+    cfg = PreflopConfig(**{**HU_PUSH_FOLD, "stack": 20.0})
+    plain = PreflopSolver(cfg)
+    fitted = PreflopSolver(PreflopConfig(**{**HU_PUSH_FOLD, "stack": 20.0, "class_realization": str(tmp_path / "fit.json")}))
+    # Same tree, built in the same order: compare terminal by terminal.
+    assert len(plain._payoff) == len(fitted._payoff) > 0
+    for (u, v), (x, y) in zip(plain._payoff.values(), fitted._payoff.values()):
+        np.testing.assert_allclose(x, u, rtol=1e-12)
+        np.testing.assert_allclose(y, v, rtol=1e-12)
+    ip, oop = fitted.realization("3bp")
+    np.testing.assert_allclose(ip, 1.04)
+    np.testing.assert_allclose(oop, 0.94)

@@ -18,12 +18,28 @@ the convergence measure; 0 would be a Nash equilibrium.
 Uses DCFR with the postflop solver's schedule (shared `dcfr_discount`).
 """
 
+import json
+from pathlib import Path
+
 import numpy as np
 
 from poker_solver.postflop.solver import dcfr_discount
 from poker_solver.postflop.solver import regret_match as _regret_match
 from poker_solver.preflop.classes import PRIOR, equity_table
 from poker_solver.preflop.game import Decision, PreflopConfig, Terminal, build_tree, walk
+
+
+def load_class_realization(name: str) -> dict:
+    """A fit from scripts/fit_realization.py: {"pot_type", "ip": R[169],
+    "oop": R[169]}. Classes the fit has no data for take that side's
+    range-weighted mean."""
+    fit = json.loads((Path(__file__).parent / name).read_text())
+    out = {"pot_type": fit["pot_type"]}
+    for side in ("ip", "oop"):
+        r = np.array([np.nan if x is None else x for x in fit["R"][side]], dtype=float)
+        r[~np.isfinite(r)] = fit["mean"][side]
+        out[side] = r
+    return out
 
 
 class PreflopSolver:
@@ -34,6 +50,7 @@ class PreflopSolver:
         self.decisions = [x for x in walk(self.root) if isinstance(x, Decision)]
         self.regret = {id(d): np.zeros((len(d.actions), 169)) for d in self.decisions}
         self.strat_sum = {id(d): np.zeros((len(d.actions), 169)) for d in self.decisions}
+        self.fitted = load_class_realization(self.cfg.class_realization) if self.cfg.class_realization else None
         eq, compat = equity_table()
         self.joint = compat / (1326.0 * 1225.0)  # P(i, j)
         self.eq = eq
@@ -51,13 +68,25 @@ class PreflopSolver:
         if t.kind == "allin":
             share_a = e
         else:
-            r_ip, r_oop = self.cfg.realization_for(t.pot_type)
+            r_ip, r_oop = self.realization(t.pot_type)
             a_ip = self.cfg.in_position(self.cfg.positions[a], self.cfg.positions[b])
             ra, rb = (r_ip, r_oop) if a_ip else (r_oop, r_ip)
+            # Rows are a's class, columns b's.
+            ra = np.broadcast_to(ra, (169,))[:, None]
+            rb = np.broadcast_to(rb, (169,))[None, :]
             share_a = e * ra / (e * ra + (1 - e) * rb)
         u_a = share_a * t.pot - t.contrib[a]
         u_b = (1 - share_a) * t.pot - t.contrib[b]
         return self.joint * u_a, (self.joint * u_b).T
+
+    def realization(self, pot_type: str):
+        """(R in position, R out of position) for a called pot: constants,
+        or per-class arrays when a fit is configured."""
+        r_ip, r_oop = self.cfg.realization_for(pot_type)
+        if self.fitted is None:
+            return r_ip, r_oop
+        base_ip, base_oop = self.cfg.realization_for(self.fitted["pot_type"])
+        return self.fitted["ip"] * (r_ip / base_ip), self.fitted["oop"] * (r_oop / base_oop)
 
     # ---------- values ----------
 
