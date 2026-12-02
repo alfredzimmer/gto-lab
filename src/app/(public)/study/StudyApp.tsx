@@ -89,6 +89,7 @@ import {
   toSolution,
 } from "@/lib/gto/streets";
 import { FLOP_TREES } from "@/lib/gto/trees";
+import { spotRanges } from "@/lib/gto/practical";
 import { describeLine } from "@/lib/gto/preflop";
 
 const CLASSES = handClasses();
@@ -246,16 +247,16 @@ export default function StudyApp() {
       };
       const known = solvedFlops.current.get(key);
       if (known) return show(known);
-      const reach = preReach(tree, pre);
+      const { ranges } = spotRanges(
+        spot,
+        preReach(tree, pre),
+        tree.data.classes,
+      );
       let spec: SolveSpec;
       try {
-        spec = flopSpec(
-          spot,
-          [reach[spot.oop], reach[spot.ip]],
-          tree.data.classes,
-          cards.join(""),
-          { target_pct_pot: FLOP_TARGET },
-        );
+        spec = flopSpec(spot, ranges, tree.data.classes, cards.join(""), {
+          target_pct_pot: FLOP_TARGET,
+        });
       } catch (e) {
         return setFlopError((e as Error).message);
       }
@@ -371,6 +372,28 @@ export default function StudyApp() {
     () => (tree ? preReach(tree, pre) : null),
     [tree, pre],
   );
+  // Flop ranges for this pot: solved, or typical where the solved one is
+  // degenerate (practical.ts).
+  const spotR = useMemo(
+    () =>
+      tree && spot && pReach
+        ? spotRanges(spot, pReach, tree.data.classes)
+        : null,
+    [tree, spot, pReach],
+  );
+  // Pots whose flop uses a typical range, for the spot picker.
+  const typicalSpots = useMemo(() => {
+    if (!tree) return new Set<string>();
+    return new Set(
+      tree.data.spots
+        .filter(
+          (s) =>
+            spotRanges(s, preReach(tree, s.path.split(" ")), tree.data.classes)
+              .practical.length > 0,
+        )
+        .map((s) => s.id),
+    );
+  }, [tree]);
   const pDecision = pState?.kind === "decision" ? pState.node : null;
   const pNode = pDecision?.trained ? pDecision : null;
   const pGrid = useMemo(
@@ -829,7 +852,8 @@ export default function StudyApp() {
   } else if (phase === "pick" && spot && pReach) {
     // Show each player's range going to the flop.
     const who = posNames[rangeSide];
-    const r = pReach[who];
+    const typical = spotR?.practical.find((x) => x.side === rangeSide);
+    const r = spotR ? spotR.ranges[rangeSide] : pReach[who];
     gridActions = [PRESENCE];
     let w = 0;
     cells = CLASSES.map((cls, i) => {
@@ -843,7 +867,7 @@ export default function StudyApp() {
     });
     aggregate = [1];
     totalCombos = w;
-    gridTitle = `${who} range to the flop · ${w.toFixed(0)} combos`;
+    gridTitle = `${who} range to the flop · ${w.toFixed(0)} combos${typical ? " · typical, not solved" : ""}`;
   }
 
   /* ---- stats + notices ---- */
@@ -873,6 +897,17 @@ export default function StudyApp() {
         : "Preflop";
   const resolved = streets.length > 1;
 
+  // A pot the solved strategy (almost) never reaches: say which range the
+  // flop uses instead, for the whole hand.
+  const typicalNotice =
+    spotR?.practical.length && (phase === "pick" || phase === "post")
+      ? spotR.practical
+          .map(
+            (x) =>
+              `The solved preflop strategy almost never has ${x.position} here (${x.solvedCombos.toFixed(1)} combos): it 3-bets or folds instead, partly because the preflop model has no overcalls. To keep the pot studyable, ${x.position} uses a typical range: ${x.text}. That range is not from the solver.`,
+          )
+          .join(" ")
+      : null;
   let notice: { text: string; warn?: boolean } | null = null;
   if (pDecision && !pDecision.trained)
     notice = {
@@ -946,6 +981,7 @@ export default function StudyApp() {
         <div className="ml-auto flex items-center gap-1">
           <SpotPicker
             spots={tree.data.spots}
+            typical={typicalSpots}
             value={spot?.id ?? ""}
             onPick={goToSpot}
           />
@@ -980,6 +1016,14 @@ export default function StudyApp() {
         <ActionLine items={items} current={current} />
       </div>
 
+      {typicalNotice && (
+        <div
+          role="alert"
+          className="shrink-0 px-4 py-2 text-[12px] bg-warn/10 text-warn"
+        >
+          {typicalNotice}
+        </div>
+      )}
       {notice && (
         <div
           role={notice.warn ? "alert" : "status"}
@@ -1216,10 +1260,13 @@ const POT_NAME: Record<string, string> = {
 /** Every heads-up pot the preflop solution reaches, grouped by position pair. */
 function SpotPicker({
   spots,
+  typical,
   value,
   onPick,
 }: {
   spots: PreflopTree["data"]["spots"];
+  /** pots whose flop uses a typical range (practical.ts) */
+  typical: Set<string>;
   value: string;
   onPick: (id: string) => void;
 }) {
@@ -1264,7 +1311,11 @@ function SpotPicker({
               <option key={s.id} value={s.id}>
                 {POT_NAME[s.pot_type] ?? s.pot_type} ·{" "}
                 {describeLine(s.path.split(" "))}
-                {s.rare ? " (rare)" : ""}
+                {typical.has(s.id)
+                  ? " (typical range)"
+                  : s.rare
+                    ? " (rare)"
+                    : ""}
               </option>
             ))}
           </optgroup>

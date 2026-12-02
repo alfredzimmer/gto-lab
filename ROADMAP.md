@@ -77,6 +77,12 @@ prerequisites. Full measurements: `solver/VERIFICATION.md`.
   regular, 19 flagged `rare`) with both ranges, in `preflop_6max.json`.
 
 Known limits:
+- **Cold-calling is nearly absent.** With no overcalls, and the flat caller
+  folded whenever the opener calls a squeeze, flatting is too costly: CO/HJ/BTN
+  cold-calls of HJ/CO opens and HJ/CO cold-calls of UTG come out at 0 combos,
+  and SB flats the button with ~5 (BTN still flats UTG 4.4%). Those 18 pots'
+  flops use labelled typical ranges (`src/lib/gto/practical.ts`). The fix is
+  a preflop tree with overcalls or 3-way pots, which needs 3-way equities.
 - The realization factors (by pot type and position) are placeholders.
 - Folded players' blockers are ignored.
 - No limps, overcalls or cold 4-bets.
