@@ -23,6 +23,15 @@ pub struct StreetSizes {
     /// as usual; empty = OOP can only check there.
     #[serde(default)]
     pub donk: Option<Vec<f64>>,
+    /// Offer all-in as a raise alongside the sized raises (a sized raise that
+    /// reaches the stack is all-in either way). Default true; with no sized
+    /// raises and this false, the street has no raises at all.
+    #[serde(default = "yes")]
+    pub raise_all_in: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -209,7 +218,9 @@ impl<'a> Builder<'a> {
                 for &m in &sizes.raises {
                     add_aggr(m * s.street_inv[o] - s.street_inv[p], &mut out);
                 }
-                add_aggr(remaining, &mut out);
+                if sizes.raise_all_in {
+                    add_aggr(remaining, &mut out);
+                }
             }
         }
         out
@@ -317,11 +328,12 @@ mod tests {
     use crate::cards::parse_board;
 
     fn st(bets: &[f64]) -> StreetSizes {
-        StreetSizes { bets: bets.to_vec(), raises: vec![], bet_all_in: false, geometric: false, donk: None }
+        StreetSizes { bets: bets.to_vec(), raises: vec![], bet_all_in: false, geometric: false, donk: None, raise_all_in: true }
     }
 
     fn tree(flop: StreetSizes, turn: StreetSizes, river: StreetSizes) -> BetTree {
-        let streets = [("flop", flop), ("turn", turn), ("river", river)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let streets =
+            [("flop", flop), ("turn", turn), ("river", river)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         BetTree { streets, max_raises: 0, all_in_spr: None, force_all_in_spr: None }
     }
 
@@ -337,7 +349,8 @@ mod tests {
                 _ => n,
             };
             let Node::Decision { actions, children, .. } = n else { panic!("not a decision at {step}") };
-            let k = actions.iter().position(|a| a.starts_with(step)).unwrap_or_else(|| panic!("{step} not in {actions:?}"));
+            let k =
+                actions.iter().position(|a| a.starts_with(step)).unwrap_or_else(|| panic!("{step} not in {actions:?}"));
             n = &children[k];
         }
         match n {
@@ -372,7 +385,7 @@ mod tests {
         let bt = tree(st(&[0.5]), turn, st(&[0.5]));
         let root = build(&bt, 10.0, 100.0);
         assert_eq!(actions(walk(&root, &["x", "b", "c"])), vec!["x"]); // IP bet flop
-        // Empty donk sizes also rule out the jam and geometric leads.
+                                                                       // Empty donk sizes also rule out the jam and geometric leads.
         let mut turn = st(&[0.5]);
         turn.donk = Some(vec![]);
         turn.bet_all_in = true;

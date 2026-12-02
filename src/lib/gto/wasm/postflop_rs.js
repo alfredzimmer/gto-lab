@@ -17,6 +17,13 @@ export class WasmSolver {
         return ret !== 0;
     }
     /**
+     * Stop early: measures exploitability for the current iterate so the
+     * output reports it. `output()` is then the solution so far.
+     */
+    finish() {
+        wasm.wasmsolver_finish(this.__wbg_ptr);
+    }
+    /**
      * @returns {number}
      */
     iterations() {
@@ -74,6 +81,21 @@ export class WasmSolver {
     }
 }
 if (Symbol.dispose) WasmSolver.prototype[Symbol.dispose] = WasmSolver.prototype.free;
+
+/**
+ * Bytes of regret/strategy storage a solve of `spec` would need (see api.rs).
+ * @param {string} spec
+ * @returns {number}
+ */
+export function estimate_bytes(spec) {
+    const ptr0 = passStringToWasm0(spec, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.estimate_bytes(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0];
+}
 
 /**
  * The message of the last Rust panic, or "" if none.
