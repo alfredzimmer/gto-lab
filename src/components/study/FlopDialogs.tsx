@@ -29,16 +29,19 @@ function Modal({
 }) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
+  // Latest onClose without re-running the mount effect (which moves focus).
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     box.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
       prev?.focus?.();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
       <button
@@ -203,12 +206,15 @@ function sortCards(cards: string[]): string[] {
 
 export function CommonFlopsDialog({
   subset,
+  failed,
   instant,
   onDeal,
   onClose,
 }: {
   /** representative flops, null while loading */
   subset: string[] | null;
+  /** the representative flops couldn't load (precomputed ones still show) */
+  failed?: boolean;
   /** flops precomputed for this pot (any spelling) */
   instant: string[];
   onDeal: (cards: string[]) => void;
@@ -261,8 +267,15 @@ export function CommonFlopsDialog({
             Only precomputed ({instant.length})
           </label>
         )}
-        {!subset && !instant.length && (
-          <p className="text-[12px] text-ink-3">Loading flops…</p>
+        {failed ? (
+          <p className="mb-3 text-[12px] text-warn">
+            Couldn&apos;t load the common flops; close and reopen to try again.
+            Build a flop still works.
+          </p>
+        ) : (
+          !subset && (
+            <p className="mb-3 text-[12px] text-ink-3">Loading flops…</p>
+          )
         )}
         {groups.map((g) => (
           <section key={g.name} className="mb-4 last:mb-0">

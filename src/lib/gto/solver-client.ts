@@ -34,21 +34,40 @@ let worker: Worker | null = null;
 let running: { id: number; reject: (e: Error) => void } | null = null;
 let nextId = 1;
 const handlers = new Map<number, (m: Record<string, unknown>) => void>();
+/** When the worker last said anything; it reports after every iteration. */
+let lastHeard = 0;
+/** A worker silent this long while busy is stuck (a step blocked or a
+ * panicked pool): it's replaced. Flop iterations take ~0.3–3 s. */
+const STUCK_MS = 45000;
+let watchdog: ReturnType<typeof setInterval> | null = null;
+
+/** Drop the worker (and with it its thread pool and memory); fail waiters. */
+function resetWorker(message: string) {
+  worker?.terminate();
+  worker = null;
+  if (watchdog) clearInterval(watchdog);
+  watchdog = null;
+  const hs = [...handlers.values()];
+  handlers.clear();
+  for (const h of hs) h({ type: "error", message });
+}
 
 function getWorker(): Worker {
   if (worker) return worker;
   const w = new Worker(new URL("./solver.worker.ts", import.meta.url), {
     type: "module",
   });
-  w.onmessage = (e: MessageEvent) => handlers.get(e.data.id)?.(e.data);
-  w.onerror = (e) => {
-    // A broken worker is not reused; fail whatever was waiting on it.
-    worker = null;
-    for (const h of handlers.values())
-      h({ type: "error", message: e.message || "solver worker failed" });
-    handlers.clear();
+  w.onmessage = (e: MessageEvent) => {
+    lastHeard = Date.now();
+    handlers.get(e.data.id)?.(e.data);
   };
+  w.onerror = (e) => resetWorker(e.message || "solver worker failed");
   worker = w;
+  lastHeard = Date.now();
+  watchdog = setInterval(() => {
+    if (running && Date.now() - lastHeard > STUCK_MS)
+      resetWorker("the solver stopped responding; try again");
+  }, 5000);
   return w;
 }
 
@@ -57,7 +76,10 @@ function cancelRunning() {
   const { id, reject } = running;
   running = null;
   handlers.delete(id);
-  worker?.postMessage({ type: "cancel", id });
+  // A worker that hasn't spoken in a while may be stuck mid-step and would
+  // never see the cancel (or the next solve): replace it instead.
+  if (Date.now() - lastHeard > STUCK_MS / 3) resetWorker("replaced");
+  else worker?.postMessage({ type: "cancel", id });
   reject(new SolveCancelled());
 }
 
@@ -96,8 +118,11 @@ export function solveInBrowser(
         }
         handlers.delete(id);
         if (running?.id === id) running = null;
-        if (m.type === "done") resolve(JSON.parse(m.output as string));
-        else reject(new Error(m.message as string));
+        if (m.type === "done") return resolve(JSON.parse(m.output as string));
+        const message = m.message as string;
+        // A Rust panic poisons the module (and may wedge the pool): start over.
+        if (/unreachable|panicked/i.test(message)) resetWorker(message);
+        reject(new Error(message));
       });
       w.postMessage({ type: "solve", id, spec, trees: opts.trees });
     },

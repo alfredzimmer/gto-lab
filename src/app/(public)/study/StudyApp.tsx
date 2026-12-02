@@ -159,6 +159,7 @@ export default function StudyApp() {
   const [flopWanted, setFlopWanted] = useState<string[] | null>(null);
   const [flopDialog, setFlopDialog] = useState<"build" | "common" | null>(null);
   const [flopSubset, setFlopSubset] = useState<string[] | null>(null);
+  const [flopSubsetError, setFlopSubsetError] = useState(false);
   const [flopError, setFlopError] = useState<string | null>(null);
   const [streets, setStreets] = useState<Street[]>([]);
   const [solving, setSolving] = useState<Solving | null>(null);
@@ -189,10 +190,12 @@ export default function StudyApp() {
   );
 
   // Load the chosen library flop; ignore responses for a flop the user left.
+  // Only when a library file is chosen: clearing `flop` (e.g. to solve one in
+  // the browser) must not wipe streets or errors set alongside it.
   useEffect(() => {
+    if (!spot || !flop) return;
     setStreets([]);
     setFlopError(null);
-    if (!spot || !flop) return;
     let stale = false;
     loadSolution(spot.id, flop)
       .then((s) => {
@@ -277,17 +280,20 @@ export default function StudyApp() {
           onPlan: (plan) => setSolving((s) => (s ? { ...s, plan } : s)),
         },
       );
+      let stoppedEarly = false;
       cancelSolve.current = job.cancel;
-      finishSolve.current = job.finish;
+      finishSolve.current = () => {
+        stoppedEarly = true;
+        job.finish();
+      };
       job.result
         .then((out) => {
           cancelSolve.current = null;
           finishSolve.current = null;
           const sol = solutionFrom(spot, spec, out);
-          // Keep finished solves only: picking the flop again after "stop &
-          // show" solves it properly instead of reusing the rough one.
-          if (sol.sol.exploitability_pct_pot <= FLOP_TARGET)
-            solvedFlops.current.set(key, sol);
+          // Keep solves that ended on their own (target or iteration cap):
+          // after "stop & show", picking the flop again solves it properly.
+          if (!stoppedEarly) solvedFlops.current.set(key, sol);
           setSolving(null);
           show(sol);
         })
@@ -324,12 +330,20 @@ export default function StudyApp() {
     }
     dealAnyFlop(picks);
   }, [dealAnyFlop]);
+  // Load the representative flops when Common flops opens; a failure is
+  // shown in the dialog and retried the next time it opens.
   useEffect(() => {
     if (flopDialog !== "common" || flopSubset) return;
+    let stale = false;
+    setFlopSubsetError(false);
     loadFlopTable()
-      .then((t) => setFlopSubset(t.subset))
-      .catch(() => setFlopSubset([]));
+      .then((t) => !stale && setFlopSubset(t.subset))
+      .catch(() => !stale && setFlopSubsetError(true));
+    return () => {
+      stale = true;
+    };
   }, [flopDialog, flopSubset]);
+  const closeFlopDialog = useCallback(() => setFlopDialog(null), []);
 
   /** Jump straight to a heads-up pot: its preflop line, ready for a flop. */
   const goToSpot = useCallback(
@@ -1027,7 +1041,7 @@ export default function StudyApp() {
       {flopDialog === "build" && (
         <BuildFlopDialog
           onDeal={dealAnyFlop}
-          onClose={() => setFlopDialog(null)}
+          onClose={closeFlopDialog}
           isInstant={(cards) => {
             const canon = canonicalize(cards).canon;
             return spotFlops.some(
@@ -1039,9 +1053,10 @@ export default function StudyApp() {
       {flopDialog === "common" && (
         <CommonFlopsDialog
           subset={flopSubset}
+          failed={flopSubsetError}
           instant={spotFlops.map((e) => e.flop)}
           onDeal={dealAnyFlop}
-          onClose={() => setFlopDialog(null)}
+          onClose={closeFlopDialog}
         />
       )}
 
