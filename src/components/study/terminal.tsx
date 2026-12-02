@@ -122,19 +122,20 @@ export interface LineOption {
   color: string;
 }
 
-export type LineItem =
-  | {
-      kind: "action";
-      who: string;
-      text: string;
-      color?: string;
-      onRewind: () => void;
-    }
-  | { kind: "board"; street: string; cards: string[]; onRewind?: () => void };
+export type LineItem = (
+  | { kind: "action"; who: string; text: string; color?: string }
+  | { kind: "board"; street: string; cards: string[] }
+) & {
+  onRewind?: () => void;
+  /** after the point on screen: kept until replaced or undone, shown dimmed */
+  future?: boolean;
+};
 
 /**
- * The whole hand as one row: preflop actions, the flop, flop actions, then
- * the player to act (or a picker) in the highlighted slot at the end.
+ * The whole hand as one row: preflop actions, the flop, flop actions, and
+ * the player to act (or a picker) in the highlighted slot. Going back to an
+ * earlier decision keeps the rest of the line, dimmed after the slot;
+ * clicking a dimmed item jumps forward through it.
  */
 export function ActionLine({
   items,
@@ -143,19 +144,39 @@ export function ActionLine({
   items: LineItem[];
   current?: React.ReactNode;
 }) {
+  const split = items.findIndex((it) => it.future);
+  const at = split < 0 ? items.length : split;
+  const slot = current ? (
+    <li
+      key="current"
+      className="shrink-0 bg-surface-2 border-t-2 border-accent overflow-y-auto"
+    >
+      {current}
+    </li>
+  ) : null;
+  // Fixed height (fits a decision with four options), so the page below
+  // doesn't jump as decisions with fewer or more options come and go.
   return (
     <ol
       aria-label="Action line"
-      className="flex items-stretch gap-px bg-line overflow-x-auto"
+      className="flex items-stretch gap-px bg-line overflow-x-auto h-[var(--line-h)]"
     >
-      {items.map((it, i) =>
+      {items.flatMap((it, i) => [
+        i === at ? slot : null,
         it.kind === "board" ? (
-          <li key={`b${i}`} className="shrink-0 bg-surface-1">
+          <li
+            key={`b${i}`}
+            className={`shrink-0 bg-surface-1 ${it.future ? "opacity-40 hover:opacity-80" : ""}`}
+          >
             <button
               type="button"
               onClick={it.onRewind}
               disabled={!it.onRewind}
-              aria-label={`${it.street} ${it.cards.join(" ")}. Choose another ${it.street.toLowerCase()}`}
+              aria-label={
+                it.future
+                  ? `${it.street} ${it.cards.join(" ")}. Jump forward to here`
+                  : `${it.street} ${it.cards.join(" ")}. Choose another ${it.street.toLowerCase()}`
+              }
               className="h-full px-3 py-2 flex flex-col justify-center gap-1 hover:bg-surface-2 disabled:hover:bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
               <Label>{it.street}</Label>
@@ -167,11 +188,18 @@ export function ActionLine({
             </button>
           </li>
         ) : (
-          <li key={`a${i}`} className="shrink-0 bg-surface-1">
+          <li
+            key={`a${i}`}
+            className={`shrink-0 bg-surface-1 ${it.future ? "opacity-40 hover:opacity-80" : ""}`}
+          >
             <button
               type="button"
               onClick={it.onRewind}
-              aria-label={`${it.who} ${it.text}. Go back to this decision`}
+              aria-label={
+                it.future
+                  ? `${it.who} ${it.text}. Jump forward to here`
+                  : `${it.who} ${it.text}. Go back to this decision`
+              }
               className="h-full w-[100px] px-3 py-2 text-left hover:bg-surface-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
               <Label>{it.who}</Label>
@@ -182,12 +210,8 @@ export function ActionLine({
             </button>
           </li>
         ),
-      )}
-      {current && (
-        <li className="shrink-0 bg-surface-2 border-t-2 border-accent">
-          {current}
-        </li>
-      )}
+      ])}
+      {at === items.length && slot}
       <li aria-hidden className="flex-1 bg-surface-1" />
     </ol>
   );
@@ -199,11 +223,14 @@ export function ToAct({
   sub,
   options,
   onPick,
+  lineNext,
 }: {
   who: string;
   sub?: string;
   options: LineOption[];
   onPick: (token: string) => void;
+  /** the action the kept line takes next (picking it steps forward) */
+  lineNext?: string;
 }) {
   return (
     <div className="px-3 py-2 min-w-[190px]">
@@ -219,7 +246,8 @@ export function ToAct({
             key={o.token}
             type="button"
             onClick={() => onPick(o.token)}
-            className="group flex items-center justify-between gap-4 rounded-chip px-1.5 py-[3px] -mx-1.5 hover:bg-surface-1 outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            title={o.token === lineNext ? "Next on the line" : undefined}
+            className={`group flex items-center justify-between gap-4 rounded-chip px-1.5 py-[3px] -mx-1.5 hover:bg-surface-1 outline-none focus-visible:ring-2 focus-visible:ring-accent ${o.token === lineNext ? "ring-1 ring-line-strong" : ""}`}
           >
             <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
               <Swatch color={o.color} />

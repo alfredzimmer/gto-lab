@@ -133,6 +133,33 @@ function fmtBytes(b: number): string {
   return b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
 }
 
+/** Items in a line: preflop actions, then each street's board and actions. */
+function lineLength(pre: string[], streets: Street[]): number {
+  return streets.reduce((n, s) => n + 1 + s.tokens.length, pre.length);
+}
+
+/** The first `n` items of a line (null: all of it). */
+function viewAt(
+  linePre: string[],
+  lineStreets: Street[],
+  n: number | null,
+): { pre: string[]; streets: Street[] } {
+  if (n === null) return { pre: linePre, streets: lineStreets };
+  if (n <= linePre.length) return { pre: linePre.slice(0, n), streets: [] };
+  let k = n - linePre.length;
+  const streets: Street[] = [];
+  for (const s of lineStreets) {
+    if (k <= 0) break;
+    k -= 1; // the board
+    const t = Math.min(k, s.tokens.length);
+    streets.push(
+      t === s.tokens.length ? s : { ...s, tokens: s.tokens.slice(0, t) },
+    );
+    k -= t;
+  }
+  return { pre: linePre, streets };
+}
+
 function preTaken(act: string): { text: string; color: string } {
   if (act === "f") return { text: "Fold", color: "var(--gto-fold)" };
   if (act === "c") return { text: "Call", color: "var(--gto-call)" };
@@ -152,7 +179,10 @@ export default function StudyApp() {
   const [index, setIndex] = useState<PostflopIndexEntry[]>([]);
   const [failed, setFailed] = useState(false);
   const [indexFailed, setIndexFailed] = useState(false);
-  const [pre, setPre] = useState<string[]>([]);
+  // The line: every action and card so far. `cursor` is how many of its
+  // items are on screen (null = all): going back moves the cursor and keeps
+  // the rest of the line until a different choice replaces it or Undo.
+  const [linePre, setLinePre] = useState<string[]>([]);
   // `flop` is the library file to load; `flopWanted` the user's own board
   // when it's a suit relabelling of that file. Flops not in the library are
   // solved in the browser (solveFlop) and don't use these.
@@ -162,7 +192,13 @@ export default function StudyApp() {
   const [flopSubset, setFlopSubset] = useState<string[] | null>(null);
   const [flopSubsetError, setFlopSubsetError] = useState(false);
   const [flopError, setFlopError] = useState<string | null>(null);
-  const [streets, setStreets] = useState<Street[]>([]);
+  const [lineStreets, setLineStreets] = useState<Street[]>([]);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const lineLen = lineLength(linePre, lineStreets);
+  const { pre, streets } = useMemo(
+    () => viewAt(linePre, lineStreets, cursor),
+    [linePre, lineStreets, cursor],
+  );
   const [solving, setSolving] = useState<Solving | null>(null);
   const cancelSolve = useRef<(() => void) | null>(null);
   const finishSolve = useRef<(() => void) | null>(null);
@@ -185,6 +221,12 @@ export default function StudyApp() {
     [tree, pre],
   );
   const spot = pState?.kind === "flop" ? pState.spot : null;
+  // The line's own pot (not the one on screen): the library flop belongs to it.
+  const lineSpot = useMemo(() => {
+    if (!tree) return null;
+    const st = preState(tree, linePre);
+    return st.kind === "flop" ? st.spot : null;
+  }, [tree, linePre]);
   const spotFlops = useMemo(
     () => (spot ? index.filter((e) => e.spot === spot.id) : []),
     [index, spot],
@@ -194,23 +236,23 @@ export default function StudyApp() {
   // Only when a library file is chosen: clearing `flop` (e.g. to solve one in
   // the browser) must not wipe streets or errors set alongside it.
   useEffect(() => {
-    if (!spot || !flop) return;
-    setStreets([]);
+    if (!lineSpot || !flop) return;
+    setLineStreets([]);
     setFlopError(null);
     let stale = false;
-    loadSolution(spot.id, flop)
+    loadSolution(lineSpot.id, flop)
       .then((s) => {
         if (stale) return;
         const shown = flopWanted
           ? relabelSolution(s, suitMapBetween(boardCards(flop), flopWanted))
           : s;
-        setStreets([{ sol: shown, tokens: [] }]);
+        setLineStreets([{ sol: shown, tokens: [] }]);
       })
       .catch((e) => !stale && setFlopError(String(e)));
     return () => {
       stale = true;
     };
-  }, [spot, flop, flopWanted]);
+  }, [lineSpot, flop, flopWanted]);
 
   /** Pick a library flop (`wanted`: the user's cards, if a relabelling). */
   const chooseFlop = useCallback(
@@ -229,11 +271,36 @@ export default function StudyApp() {
   }, []);
   useEffect(() => () => cancelSolve.current?.(), []);
 
+  /** Show the line up to item `n` (the decision it was taken at). */
+  const goTo = useCallback(
+    (n: number) => {
+      stopSolve();
+      setFlopError(null);
+      setCursor(n >= lineLen ? null : n);
+    },
+    [stopSolve, lineLen],
+  );
+  /** Take the kept line's next item. */
+  const stepForward = useCallback(() => {
+    if (cursor === null) return;
+    setCursor(cursor + 1 >= lineLen ? null : cursor + 1);
+  }, [cursor, lineLen]);
+  /** Make what's on screen the whole line (drop the kept rest). */
+  const commitView = useCallback(() => {
+    if (cursor === null) return;
+    setLinePre(pre);
+    setLineStreets(streets);
+    setCursor(null);
+    if (!streets.length) chooseFlop(null);
+  }, [cursor, pre, streets, chooseFlop]);
+
   /** Solve `cards` for the current pot in the browser (or reuse a solve). */
   const solveFlop = useCallback(
     (cards: string[]) => {
       if (!spot || !tree) return;
       stopSolve();
+      setLinePre(pre);
+      setCursor(null);
       chooseFlop(null);
       setFlopError(null);
       const { canon } = canonicalize(cards);
@@ -243,7 +310,7 @@ export default function StudyApp() {
           s.sol.flop === cards.join("")
             ? s
             : relabelSolution(s, suitMapBetween(boardCards(s.sol.flop), cards));
-        setStreets([{ sol: shown, tokens: [], browser: true }]);
+        setLineStreets([{ sol: shown, tokens: [], browser: true }]);
       };
       const known = solvedFlops.current.get(key);
       if (known) return show(known);
@@ -311,17 +378,33 @@ export default function StudyApp() {
     (cards: string[]) => {
       if (!spot) return;
       setFlopDialog(null);
+      // The kept line's own flop: step forward onto it.
+      const lineFlop = cursor !== null ? lineStreets[0]?.sol.sol.flop : null;
+      if (lineFlop && lineFlop === cards.join("")) return stepForward();
       const byCanon = new Map(
         spotFlops.map((e) => [canonicalize(boardCards(e.flop)).canon, e.flop]),
       );
       const exact = byCanon.get(canonicalize(cards).canon);
       if (exact) {
         stopSolve();
+        setLinePre(pre);
+        setLineStreets([]);
+        setCursor(null);
         return chooseFlop(exact, cards);
       }
       solveFlop(cards);
     },
-    [spot, spotFlops, chooseFlop, solveFlop, stopSolve],
+    [
+      spot,
+      spotFlops,
+      chooseFlop,
+      solveFlop,
+      stopSolve,
+      cursor,
+      lineStreets,
+      pre,
+      stepForward,
+    ],
   );
   const randomFlop = useCallback(() => {
     const picks: string[] = [];
@@ -352,9 +435,10 @@ export default function StudyApp() {
       const s = tree?.data.spots.find((x) => x.id === id);
       if (!s) return;
       stopSolve();
-      setPre(s.path.split(" "));
+      setLinePre(s.path.split(" "));
       chooseFlop(null);
-      setStreets([]);
+      setLineStreets([]);
+      setCursor(null);
       setFlopError(null);
     },
     [tree, stopSolve, chooseFlop],
@@ -498,58 +582,109 @@ export default function StudyApp() {
     boardLen < 5;
 
   /* ---- navigation ---- */
-  const rewindPre = useCallback(
-    (n: number) => {
-      stopSolve();
-      setPre((p) => p.slice(0, n));
-      chooseFlop(null);
-      setStreets([]);
-    },
-    [stopSolve, chooseFlop],
-  );
-  /** Keep streets[0..i] and cut street i's line to its first n actions. */
-  const rewindStreet = useCallback(
-    (i: number, n: number) => {
-      stopSolve();
-      setStreets((ss) =>
-        ss
-          .slice(0, i + 1)
-          .map((s, k) =>
-            k === i ? { ...s, tokens: s.tokens.slice(0, n) } : s,
-          ),
-      );
-    },
-    [stopSolve],
-  );
-  const back = useCallback(() => {
+  /** Undo: remove the last action on screen, and anything kept after it. */
+  const undo = useCallback(() => {
     if (solving) return stopSolve();
-    if (cur?.tokens.length)
-      return rewindStreet(streets.length - 1, cur.tokens.length - 1);
-    if (streets.length > 1) return setStreets((ss) => ss.slice(0, -1));
-    if (streets.length === 1 || flop) {
-      setStreets([]);
-      return chooseFlop(null);
-    }
-    setPre((p) => p.slice(0, -1));
-  }, [solving, stopSolve, cur, streets.length, rewindStreet, flop, chooseFlop]);
-  const reset = useCallback(() => rewindPre(0), [rewindPre]);
+    if (cursor === null && flop && !lineStreets.length) return chooseFlop(null); // a library flop still loading
+    const c = cursor ?? lineLen;
+    if (c === 0) return;
+    const v = viewAt(linePre, lineStreets, c - 1);
+    setLinePre(v.pre);
+    setLineStreets(v.streets);
+    setCursor(null);
+    setFlopError(null);
+    if (!v.streets.length) chooseFlop(null);
+  }, [
+    solving,
+    stopSolve,
+    cursor,
+    flop,
+    lineStreets,
+    lineLen,
+    linePre,
+    chooseFlop,
+  ]);
+  const reset = useCallback(() => {
+    stopSolve();
+    setLinePre([]);
+    setLineStreets([]);
+    setCursor(null);
+    chooseFlop(null);
+  }, [stopSolve, chooseFlop]);
   const startAt = useCallback(
     (pos: string) => {
       if (!tree) return;
       stopSolve();
       const order = tree.data.positions;
-      setPre(order.slice(0, order.indexOf(pos)).map((p) => `${p}:f`));
+      setLinePre(order.slice(0, order.indexOf(pos)).map((p) => `${p}:f`));
       chooseFlop(null);
-      setStreets([]);
+      setLineStreets([]);
+      setCursor(null);
     },
     [tree, stopSolve, chooseFlop],
   );
+  /** A preflop action: step forward if it's the kept line's, else replace. */
+  const pickPre = useCallback(
+    (tok: string) => {
+      if (cursor !== null && linePre[pre.length] === tok) return stepForward();
+      setLinePre([...pre, tok]);
+      setLineStreets([]);
+      setCursor(null);
+      chooseFlop(null);
+    },
+    [cursor, linePre, pre, stepForward, chooseFlop],
+  );
+  /** The next item on the kept line, as the view one step ahead shows it. */
+  const lineAhead = useMemo(
+    () => (cursor === null ? null : viewAt(linePre, lineStreets, cursor + 1)),
+    [cursor, linePre, lineStreets],
+  );
+  /** A postflop action: step forward if it's the kept line's, else replace. */
+  const pickPost = useCallback(
+    (t: string) => {
+      const last = streets.length - 1;
+      const ahead = lineAhead?.streets;
+      if (
+        ahead &&
+        ahead.length === streets.length &&
+        ahead[last].tokens.length === streets[last].tokens.length + 1 &&
+        ahead[last].tokens.at(-1) === t
+      )
+        return stepForward();
+      setLineStreets(
+        streets.map((s, k) =>
+          k === last ? { ...s, tokens: [...s.tokens, t] } : s,
+        ),
+      );
+      setCursor(null);
+    },
+    [streets, lineAhead, stepForward],
+  );
+  /** The kept line's next action at this decision, if any. */
+  const lineNextToken = useMemo(() => {
+    if (!lineAhead) return undefined;
+    if (lineAhead.pre.length > pre.length)
+      return lineAhead.pre.at(-1)?.split(":")[1];
+    const last = streets.length - 1;
+    const ahead = lineAhead.streets;
+    if (last >= 0 && ahead.length === streets.length)
+      return ahead[last].tokens.at(-1);
+    return undefined;
+  }, [lineAhead, pre, streets]);
 
   /** Deal `card` after the current street closed and re-solve in the browser. */
   const deal = useCallback(
     (card: string) => {
       if (!cur) return;
+      const ahead = lineAhead?.streets;
+      if (
+        ahead &&
+        ahead.length === streets.length + 1 &&
+        ahead[ahead.length - 1].sol.sol.flop === cur.sol.sol.flop + card
+      )
+        return stepForward();
       stopSolve();
+      commitView();
       const street = STREET_NAME[boardLen + 1];
       let spec: SolveSpec;
       try {
@@ -590,7 +725,7 @@ export default function StudyApp() {
           cancelSolve.current = null;
           finishSolve.current = null;
           setSolving(null);
-          setStreets((ss) => [
+          setLineStreets((ss) => [
             ...ss,
             { sol: toSolution(cur.sol, spec, out), tokens: [], browser: true },
           ]);
@@ -600,7 +735,7 @@ export default function StudyApp() {
           setSolving((s) => (s ? { ...s, error: (e as Error).message } : s));
         });
     },
-    [cur, boardLen, stopSolve],
+    [cur, boardLen, stopSolve, lineAhead, streets, stepForward, commitView],
   );
 
   if (failed)
@@ -612,32 +747,30 @@ export default function StudyApp() {
   if (!tree || !pState) return <Centered>Loading solutions…</Centered>;
 
   /* ---- action line ---- */
-  const items: LineItem[] = pre.map((t, i) => {
+  // Built from the whole line; items past the cursor are kept but dimmed.
+  // Clicking a shown item goes back to its decision; a dimmed one jumps
+  // forward through it.
+  const shown = cursor ?? lineLen;
+  const items: LineItem[] = [];
+  const push = (it: LineItem) => {
+    const i = items.length;
+    const future = i >= shown;
+    items.push({ ...it, future, onRewind: () => goTo(future ? i + 1 : i) });
+  };
+  linePre.forEach((t) => {
     const [who, act] = t.split(":");
     const tk = preTaken(act);
-    return {
-      kind: "action",
-      who,
-      text: tk.text,
-      color: tk.color,
-      onRewind: () => rewindPre(i),
-    };
+    push({ kind: "action", who, text: tk.text, color: tk.color });
   });
+  const lineNames = lineSpot ? [lineSpot.oop, lineSpot.ip] : ["", ""];
   const posNames = spot ? [spot.oop, spot.ip] : ["", ""];
-  streets.forEach((st, si) => {
+  lineStreets.forEach((st, si) => {
     const cards = boardCards(st.sol.sol.flop);
-    const prevLen = si === 0 ? 0 : streets[si - 1].sol.sol.flop.length / 2;
-    items.push({
+    const prevLen = si === 0 ? 0 : lineStreets[si - 1].sol.sol.flop.length / 2;
+    push({
       kind: "board",
       street: STREET_NAME[cards.length],
       cards: cards.slice(prevLen),
-      onRewind: () => {
-        stopSolve();
-        if (si === 0) {
-          setStreets([]);
-          chooseFlop(null);
-        } else setStreets((ss) => ss.slice(0, si));
-      },
     });
     st.tokens.forEach((t, i) => {
       const prefix = st.tokens.slice(0, i);
@@ -645,12 +778,11 @@ export default function StudyApp() {
       const a = n
         ? actionInfo(st.sol, prefix, n).find((x) => x.token === t)
         : undefined;
-      items.push({
+      push({
         kind: "action",
-        who: n ? posNames[n.player] : "?",
+        who: n ? lineNames[n.player] : "?",
         text: a ? a.label.replace(/\s*\(.*\)$/, "") : t,
         color: a?.color,
-        onRewind: () => rewindStreet(si, i),
       });
     });
   });
@@ -669,7 +801,8 @@ export default function StudyApp() {
           freq: pGrid.aggregate[i],
           color: colors[a],
         }))}
-        onPick={(a) => setPre((p) => [...p, `${pNode.position}:${a}`])}
+        onPick={(a) => pickPre(`${pNode.position}:${a}`)}
+        lineNext={lineNextToken}
       />
     );
   } else if (solving) {
@@ -754,7 +887,7 @@ export default function StudyApp() {
             browser.
           </p>
         )}
-        {flop && !flopError && (
+        {flop && cursor === null && !lineStreets.length && !flopError && (
           <p className="mt-1 text-[11px] text-ink-3">Loading flop…</p>
         )}
         {flopError && (
@@ -790,13 +923,8 @@ export default function StudyApp() {
           freq: sGrid.aggregate[i],
           color: a.color,
         }))}
-        onPick={(t) =>
-          setStreets((ss) =>
-            ss.map((s, k) =>
-              k === ss.length - 1 ? { ...s, tokens: [...s.tokens, t] } : s,
-            ),
-          )
-        }
+        onPick={pickPost}
+        lineNext={lineNextToken}
       />
     );
   }
@@ -1003,10 +1131,10 @@ export default function StudyApp() {
             </button>
           ))}
           <span className="w-px h-5 bg-line mx-2" />
-          <TermButton onClick={back} disabled={pre.length === 0}>
-            {solving ? "Cancel" : "Back"}
+          <TermButton onClick={undo} disabled={!solving && lineLen === 0}>
+            {solving ? "Cancel" : "Undo"}
           </TermButton>
-          <TermButton onClick={reset} disabled={pre.length === 0}>
+          <TermButton onClick={reset} disabled={lineLen === 0}>
             Reset
           </TermButton>
         </div>
