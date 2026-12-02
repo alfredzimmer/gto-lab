@@ -60,29 +60,48 @@ export interface PostflopSolution {
 export interface BetTree {
   streets: Record<
     string,
-    { bets: number[]; raises: number[]; bet_all_in?: boolean }
+    {
+      bets: number[];
+      raises: number[];
+      bet_all_in?: boolean;
+      /** all-in as a raise next to the sized raises (default true) */
+      raise_all_in?: boolean;
+    }
   >;
   max_raises: number;
 }
 
-/** e.g. "flop 33% / 75%, turn 66%, river 75%; 1 raise per street (3× or all-in)". */
+/**
+ * e.g. "flop 33% / 75%, turn 66%, river 75%; 1 raise per street (3× or all-in)",
+ * or, when streets raise differently,
+ * "flop 33% / 75% (raise 3×), turn 66% (no raises), river 75% (no raises)".
+ */
 export function describeBetTree(bt: BetTree): string {
   const pct = (x: number) => `${Math.round(x * 100)}%`;
-  const streets = ["flop", "turn", "river"]
-    .filter((st) => bt.streets[st])
-    .map((st) => {
-      const s = bt.streets[st];
-      const sizes = [...s.bets.map(pct), ...(s.bet_all_in ? ["all-in"] : [])];
-      return `${st} ${sizes.join(" / ")}`;
-    });
-  const raiseSizes = [
-    ...new Set(Object.values(bt.streets).flatMap((s) => s.raises)),
-  ]
-    .map((m) => `${m}×`)
-    .concat("all-in")
-    .join(" or ");
+  const names = ["flop", "turn", "river"].filter((st) => bt.streets[st]);
+  const raiseText = (st: string) => {
+    const s = bt.streets[st];
+    const opts = [
+      ...s.raises.map((m) => `${m}×`),
+      ...(s.raise_all_in !== false ? ["all-in"] : []),
+    ];
+    return opts.length ? opts.join(" or ") : null;
+  };
+  const sizes = (st: string) => {
+    const s = bt.streets[st];
+    return `${st} ${[...s.bets.map(pct), ...(s.bet_all_in ? ["all-in"] : [])].join(" / ")}`;
+  };
+  const raises = names.map(raiseText);
   const n = bt.max_raises;
-  return `${streets.join(", ")}; ${n} raise${n === 1 ? "" : "s"} per street (${raiseSizes})`;
+  const per = `${n} raise${n === 1 ? "" : "s"} per street`;
+  if (raises.every((r) => r === raises[0]))
+    return `${names.map(sizes).join(", ")}; ${raises[0] ? `${per} (${raises[0]})` : "no raises"}`;
+  return names
+    .map(
+      (st, i) =>
+        `${sizes(st)} (${raises[i] ? `raise ${raises[i]}` : "no raises"})`,
+    )
+    .join(", ");
 }
 
 export interface IndexedSolution {

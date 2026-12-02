@@ -1,14 +1,25 @@
 /**
- * Main-thread client for solver.worker.ts. One worker is reused across
- * solves (so the WASM module compiles once); it is only replaced when a
- * solve that is still running gets cancelled.
+ * Main-thread client for solver.worker.ts. One worker serves every solve and
+ * lives for the page (so the WASM module and its thread pool start once).
+ * A new solve supersedes a running one: the old one is cancelled in the
+ * worker between iterations and its promise rejects with SolveCancelled.
  */
 
+import type { BetTree } from "./postflop";
 import type { SolveSpec, SolverOutput } from "./streets";
 
 export interface SolveProgress {
   iteration: number;
-  pct_pot: number;
+  /** null between exploitability readings */
+  pct_pot: number | null;
+}
+
+export interface SolvePlan {
+  /** solver threads (1 = single-threaded fallback) */
+  threads: number;
+  /** regret + strategy storage, bytes */
+  bytes: number;
+  tree: BetTree;
 }
 
 /** Rejection reason for a solve that was cancelled. */
@@ -22,54 +33,82 @@ export class SolveCancelled extends Error {
 let worker: Worker | null = null;
 let running: { id: number; reject: (e: Error) => void } | null = null;
 let nextId = 1;
+const handlers = new Map<number, (m: Record<string, unknown>) => void>();
 
 function getWorker(): Worker {
-  worker ??= new Worker(new URL("./solver.worker.ts", import.meta.url), {
+  if (worker) return worker;
+  const w = new Worker(new URL("./solver.worker.ts", import.meta.url), {
     type: "module",
   });
-  return worker;
+  w.onmessage = (e: MessageEvent) => handlers.get(e.data.id)?.(e.data);
+  w.onerror = (e) => {
+    // A broken worker is not reused; fail whatever was waiting on it.
+    worker = null;
+    for (const h of handlers.values())
+      h({ type: "error", message: e.message || "solver worker failed" });
+    handlers.clear();
+  };
+  worker = w;
+  return w;
 }
 
 function cancelRunning() {
   if (!running) return;
-  running.reject(new SolveCancelled());
+  const { id, reject } = running;
   running = null;
-  worker?.terminate(); // stop the work; a fresh worker is made on next use
-  worker = null;
+  handlers.delete(id);
+  worker?.postMessage({ type: "cancel", id });
+  reject(new SolveCancelled());
 }
 
-/** Solve `spec` in the browser. `onProgress` gets exploitability readings. */
+/**
+ * Solve `spec` in the browser. With `trees` (richest first), the worker
+ * picks the first whose storage fits its memory budget; the result's
+ * `bet_tree` says which. `finish()` stops early and resolves with the
+ * solution so far.
+ */
 export function solveInBrowser(
   spec: SolveSpec,
   onProgress: (p: SolveProgress) => void,
-): { result: Promise<SolverOutput>; cancel: () => void } {
+  opts: { trees?: BetTree[]; onPlan?: (p: SolvePlan) => void } = {},
+): {
+  result: Promise<SolverOutput & { bet_tree: BetTree }>;
+  cancel: () => void;
+  finish: () => void;
+} {
   cancelRunning();
   const w = getWorker();
   const id = nextId++;
-  const result = new Promise<SolverOutput>((resolve, reject) => {
-    running = { id, reject };
-    w.onmessage = (e: MessageEvent) => {
-      const m = e.data;
-      if (m.id !== id) return;
-      if (m.type === "progress") {
-        onProgress({ iteration: m.iteration, pct_pot: m.pct_pot });
-        return;
-      }
-      running = null;
-      if (m.type === "done") resolve(JSON.parse(m.output) as SolverOutput);
-      else reject(new Error(m.message));
-    };
-    w.onerror = (e) => {
-      running = null;
-      worker = null; // a broken worker is not reused
-      reject(new Error(e.message || "solver worker failed"));
-    };
-    w.postMessage({ id, spec });
-  });
+  const result = new Promise<SolverOutput & { bet_tree: BetTree }>(
+    (resolve, reject) => {
+      running = { id, reject };
+      handlers.set(id, (m) => {
+        if (m.type === "plan") {
+          opts.onPlan?.(m as unknown as SolvePlan);
+          return;
+        }
+        if (m.type === "progress") {
+          onProgress({
+            iteration: m.iteration as number,
+            pct_pot: m.pct_pot as number | null,
+          });
+          return;
+        }
+        handlers.delete(id);
+        if (running?.id === id) running = null;
+        if (m.type === "done") resolve(JSON.parse(m.output as string));
+        else reject(new Error(m.message as string));
+      });
+      w.postMessage({ type: "solve", id, spec, trees: opts.trees });
+    },
+  );
   return {
     result,
     cancel: () => {
       if (running?.id === id) cancelRunning();
+    },
+    finish: () => {
+      if (running?.id === id) w.postMessage({ type: "finish", id });
     },
   };
 }
@@ -123,6 +162,6 @@ export function rangeEquityInBrowser(spec: {
       equityWorker = null; // don't reuse a broken worker
       reject(new Error(e.message || "equity worker failed"));
     };
-    w.postMessage({ id, spec, kind: "equity" });
+    w.postMessage({ type: "equity", id, spec });
   });
 }

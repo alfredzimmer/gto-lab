@@ -664,11 +664,17 @@ export function SolveProgressBar({
   iteration,
   pctPot,
   target,
+  detail,
+  onFinish,
 }: {
   street: string;
   iteration: number;
   pctPot: number | null;
   target: number;
+  /** what's running (threads, memory, tree); defaults to the target */
+  detail?: string;
+  /** stop now and show the solution so far */
+  onFinish?: () => void;
 }) {
   // Exploitability falls roughly like 1/t; show progress on a log scale
   // from 20% pot down to the target.
@@ -699,9 +705,19 @@ export function SolveProgressBar({
           style={{ width: `${frac * 100}%` }}
         />
       </div>
-      <p className="mt-1.5 text-[11px] text-ink-3">
-        Re-solving in your browser to {target}% pot exploitability.
+      <p className="mt-1.5 text-[11px] text-ink-3 max-w-[440px]">
+        {detail ?? "Re-solving in your browser"} · stops at {target}% pot
+        exploitability.
       </p>
+      {onFinish && (
+        <button
+          type="button"
+          onClick={onFinish}
+          className="mt-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-accent hover:underline outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-chip px-1 -mx-1"
+        >
+          Stop &amp; show current solution
+        </button>
+      )}
     </div>
   );
 }
