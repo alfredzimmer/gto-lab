@@ -38,6 +38,7 @@ import {
   boardCards,
   describeBetTree,
   displayCombo,
+  indexSolution,
   loadIndex,
   loadSolution,
   postflopGrid,
@@ -77,6 +78,11 @@ import {
   rangeEquityInBrowser,
   solveInBrowser,
 } from "@/lib/gto/solver-client";
+import {
+  flopCacheKey,
+  loadFlopSolve,
+  saveFlopSolve,
+} from "@/lib/gto/solve-cache";
 import {
   COMBO_STRINGS,
   type SolveSpec,
@@ -202,9 +208,13 @@ export default function StudyApp() {
   const [solving, setSolving] = useState<Solving | null>(null);
   const cancelSolve = useRef<(() => void) | null>(null);
   const finishSolve = useRef<(() => void) | null>(null);
-  // Flops solved in this session, by spot and suit class: rewinding to a
-  // flop (or dealing an isomorphic one) doesn't solve it again.
+  // Flops solved in this session, by the same key as the stored solves
+  // (solve-cache.ts): rewinding to a flop (or dealing an isomorphic one)
+  // doesn't solve it again.
   const solvedFlops = useRef(new Map<string, IndexedSolution>());
+  /** Bumped by every stopSolve, so a stored-solve lookup that comes back
+   * after the user moved on is ignored. */
+  const flopRequest = useRef(0);
   const [rangeSide, setRangeSide] = useState<0 | 1>(0);
 
   useEffect(() => {
@@ -264,6 +274,7 @@ export default function StudyApp() {
   );
 
   const stopSolve = useCallback(() => {
+    flopRequest.current++; // a pending stored-solve lookup is now stale
     cancelSolve.current?.();
     cancelSolve.current = null;
     finishSolve.current = null;
@@ -307,7 +318,6 @@ export default function StudyApp() {
       chooseFlop(null);
       setFlopError(null);
       const { canon } = canonicalize(cards);
-      const key = `${spot.id}|${canon}`;
       const show = (s: IndexedSolution) => {
         const shown =
           s.sol.flop === cards.join("")
@@ -315,13 +325,23 @@ export default function StudyApp() {
             : relabelSolution(s, suitMapBetween(boardCards(s.sol.flop), cards));
         setLineStreets([{ sol: shown, tokens: [], browser: true }]);
       };
-      const known = solvedFlops.current.get(key);
-      if (known) return show(known);
       const { ranges } = spotRanges(
         spot,
         preReach(tree, pre),
         tree.data.classes,
       );
+      // Ranges depend on the preflop line, not only on the pot.
+      const key = flopCacheKey({
+        spot: spot.id,
+        canon,
+        pot: spot.pot,
+        stack: spot.stack,
+        ranges,
+        target: FLOP_TARGET,
+        trees: FLOP_TREES,
+      });
+      const known = solvedFlops.current.get(key);
+      if (known) return show(known);
       let spec: SolveSpec;
       try {
         spec = flopSpec(spot, ranges, tree.data.classes, cards.join(""), {
@@ -330,48 +350,66 @@ export default function StudyApp() {
       } catch (e) {
         return setFlopError((e as Error).message);
       }
-      const card = cards.join(" ");
-      setSolving({
-        street: "Flop",
-        card,
-        iteration: 0,
-        pctPot: null,
-        target: FLOP_TARGET,
-      });
-      const job = solveInBrowser(
-        spec,
-        (p) =>
-          setSolving((s) =>
-            s
-              ? { ...s, iteration: p.iteration, pctPot: p.pct_pot ?? s.pctPot }
-              : s,
-          ),
-        {
-          trees: FLOP_TREES,
-          onPlan: (plan) => setSolving((s) => (s ? { ...s, plan } : s)),
-        },
-      );
-      let stoppedEarly = false;
-      cancelSolve.current = job.cancel;
-      finishSolve.current = () => {
-        stoppedEarly = true;
-        job.finish();
-      };
-      job.result
-        .then((out) => {
-          cancelSolve.current = null;
-          finishSolve.current = null;
-          const sol = solutionFrom(spot, spec, out);
-          // Keep solves that ended on their own (target or iteration cap):
-          // after "stop & show", picking the flop again solves it properly.
-          if (!stoppedEarly) solvedFlops.current.set(key, sol);
-          setSolving(null);
-          show(sol);
-        })
-        .catch((e) => {
-          if (e instanceof SolveCancelled) return; // user moved on
-          setSolving((s) => (s ? { ...s, error: (e as Error).message } : s));
+      const request = flopRequest.current;
+      const startSolve = () => {
+        const card = cards.join(" ");
+        setSolving({
+          street: "Flop",
+          card,
+          iteration: 0,
+          pctPot: null,
+          target: FLOP_TARGET,
         });
+        const job = solveInBrowser(
+          spec,
+          (p) =>
+            setSolving((s) =>
+              s
+                ? {
+                    ...s,
+                    iteration: p.iteration,
+                    pctPot: p.pct_pot ?? s.pctPot,
+                  }
+                : s,
+            ),
+          {
+            trees: FLOP_TREES,
+            onPlan: (plan) => setSolving((s) => (s ? { ...s, plan } : s)),
+          },
+        );
+        let stoppedEarly = false;
+        cancelSolve.current = job.cancel;
+        finishSolve.current = () => {
+          stoppedEarly = true;
+          job.finish();
+        };
+        job.result
+          .then((out) => {
+            cancelSolve.current = null;
+            finishSolve.current = null;
+            const sol = solutionFrom(spot, spec, out);
+            // Keep solves that ended on their own (target or iteration cap):
+            // after "stop & show", picking the flop again solves it properly.
+            if (!stoppedEarly) {
+              solvedFlops.current.set(key, sol);
+              void saveFlopSolve(key, sol.sol);
+            }
+            setSolving(null);
+            show(sol);
+          })
+          .catch((e) => {
+            if (e instanceof SolveCancelled) return; // user moved on
+            setSolving((s) => (s ? { ...s, error: (e as Error).message } : s));
+          });
+      };
+      // A flop solved before, in this or an earlier visit, loads instantly.
+      loadFlopSolve(key).then((stored) => {
+        if (request !== flopRequest.current) return; // user moved on
+        if (!stored) return startSolve();
+        const sol = indexSolution(stored);
+        solvedFlops.current.set(key, sol);
+        show(sol);
+      });
     },
     [spot, tree, pre, stopSolve, chooseFlop],
   );
