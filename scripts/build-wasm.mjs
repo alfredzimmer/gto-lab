@@ -31,6 +31,9 @@ const bindgen = [
 // rustup's proxies first on PATH, so cargo picks rustup's rustc (which has
 // the wasm32 standard library) rather than a system rustc.
 const env = { ...process.env, PATH: `${dirname(rustup)}:${process.env.PATH}` };
+// CARGO_ENCODED_RUSTFLAGS, if set at all (even empty), takes precedence over
+// RUSTFLAGS and would drop the threaded build's flags: never pass it through.
+delete env.CARGO_ENCODED_RUSTFLAGS;
 const run = (cmd, args, cwd = root, extraEnv = {}) =>
   execFileSync(cmd, args, {
     cwd,
@@ -119,3 +122,7 @@ build({
   ].join(" "),
   extra: ["-Z", "build-std=panic_abort,std"],
 });
+// A threaded build that lost its flags still compiles, but to a module with
+// unshared memory whose pool deadlocks: refuse to ship that.
+if (!readFileSync(join(out, "postflop_rs_mt.js"), "utf8").includes("shared:true"))
+  throw new Error("postflop_rs_mt built without shared memory (check RUSTFLAGS)");
