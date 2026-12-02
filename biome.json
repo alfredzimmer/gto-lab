@@ -7,7 +7,17 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!node_modules", "!.next", "!dist", "!build", "!src/lib/gto/wasm"]
+    "includes": [
+      "**",
+      "!node_modules",
+      "!.next",
+      "!dist",
+      "!build",
+      "!src/lib/gto/wasm",
+      "!public/data",
+      "!solver/**/*.json",
+      "!e2e/results"
+    ]
   },
   "formatter": {
     "enabled": true,
