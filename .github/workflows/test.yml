@@ -1,8 +1,14 @@
 name: test
 
+# PRs get one run each; pushes to main (merges) get their own.
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   solver:
@@ -16,6 +22,7 @@ jobs:
       # Native postflop solver, so the Rust/Python parity tests run in CI
       # (they are skipped when the binary is missing).
       - run: cargo build --release --manifest-path solver/postflop-rs/Cargo.toml
+      - run: cargo test --release --manifest-path solver/postflop-rs/Cargo.toml
       - run: cd solver && python -m pytest -v
 
   frontend:
@@ -28,5 +35,19 @@ jobs:
           node-version: "22"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
       - run: pnpm test --ci
       - run: pnpm run check:onnx
+      - run: pnpm build
+
+      # The study page in a real browser: threaded WASM solves (needs the
+      # COOP/COEP headers), flop dialogs, stop & show, turn re-solve.
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: e2e/results/
+          retention-days: 7
