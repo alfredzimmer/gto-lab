@@ -17,7 +17,7 @@ pnpm test                              # app unit tests, incl. the WASM solver
 pnpm build && pnpm test:e2e            # study page end to end (Playwright)
 ```
 
-Test status (2026-12-02): `solver/tests/` 62 passed, frontend `pnpm test` 39
+Test status (2026-12-02): `solver/tests/` 51 passed, frontend `pnpm test` 39
 passed, `pnpm test:e2e` 8 passed.
 
 ---
@@ -164,14 +164,7 @@ Two modelling bugs were found and fixed on the way:
 
 ---
 
-## Exact-equilibrium games (CFR machinery)
-
-Computed with `TabularCFR` and exact `exploitability()`:
-
-| Game | Method | Iterations | Result |
-|---|---|---|---|
-| Kuhn | Tabular CFR | 20,000 | game value −0.05646 (closed form −1/18 = −0.05556); exploitability 0.00322 |
-| Leduc | Tabular CFR | 1,000 | exploitability 0.05378 |
+## Retired model
 
 The earlier heads-up model (Deep CFR, served via ONNX, checked only with LBR)
 was retired on 2026-12-02. Its measurements and the reasons the project moved

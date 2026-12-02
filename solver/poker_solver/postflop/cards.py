@@ -1,6 +1,6 @@
 """Card strings, the 1326 hole-card combos, and range parsing.
 
-Cards use the same int encoding as `games/hand_eval.py`:
+Cards use the same int encoding as `hand_eval.py`:
 rank = c % 13 (0 = deuce ... 12 = ace), suit = c // 13 in the order c, d, h, s.
 """
 

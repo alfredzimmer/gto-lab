@@ -101,10 +101,9 @@ to run it.
 
 | Path | What it is |
 |---|---|
-| `poker_solver/postflop/` | Range-vs-range postflop solver: Discounted CFR with exact best response. Bet tree in `bet_tree.json`. numpy reference implementation. |
+| `poker_solver/postflop/` | Range-vs-range postflop solver: Discounted CFR with exact best response. Bet tree in `bet_tree.json`. numpy reference implementation; `hand_eval.py` is its 7-card evaluator. |
 | `postflop-rs/` | Native Rust port of the postflop solver (same algorithm, parity-tested). Needed for flop-sized trees. Also builds `equity169`, the preflop equity table tool. |
 | `poker_solver/preflop/` | 6-max preflop solver over the 169 hand classes. Exports ranges for every heads-up postflop spot (`preflop_6max.json`). |
-| `poker_solver/cfr/`, `games/` | Tabular CFR and exact exploitability, checked against the known Kuhn and Leduc equilibria; `games/hand_eval.py` is the 7-card evaluator the postflop solver uses. |
 
 How each piece is validated, with measured numbers: [`solver/VERIFICATION.md`](solver/VERIFICATION.md).
 
