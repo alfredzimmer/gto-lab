@@ -1,14 +1,25 @@
 /**
- * Main-thread client for solver.worker.ts. One worker is reused across
- * solves (so the WASM module compiles once); it is only replaced when a
- * solve that is still running gets cancelled.
+ * Main-thread client for solver.worker.ts. One worker serves every solve and
+ * lives for the page (so the WASM module and its thread pool start once).
+ * A new solve supersedes a running one: the old one is cancelled in the
+ * worker between iterations and its promise rejects with SolveCancelled.
  */
 
+import type { BetTree } from "./postflop";
 import type { SolveSpec, SolverOutput } from "./streets";
 
 export interface SolveProgress {
   iteration: number;
-  pct_pot: number;
+  /** null between exploitability readings */
+  pct_pot: number | null;
+}
+
+export interface SolvePlan {
+  /** solver threads (1 = single-threaded fallback) */
+  threads: number;
+  /** regret + strategy storage, bytes */
+  bytes: number;
+  tree: BetTree;
 }
 
 /** Rejection reason for a solve that was cancelled. */
@@ -22,54 +33,107 @@ export class SolveCancelled extends Error {
 let worker: Worker | null = null;
 let running: { id: number; reject: (e: Error) => void } | null = null;
 let nextId = 1;
+const handlers = new Map<number, (m: Record<string, unknown>) => void>();
+/** When the worker last said anything; it reports after every iteration. */
+let lastHeard = 0;
+/** A worker silent this long while busy is stuck (a step blocked or a
+ * panicked pool): it's replaced. Flop iterations take ~0.3–3 s. */
+const STUCK_MS = 45000;
+let watchdog: ReturnType<typeof setInterval> | null = null;
+
+/** Drop the worker (and with it its thread pool and memory); fail waiters. */
+function resetWorker(message: string) {
+  worker?.terminate();
+  worker = null;
+  if (watchdog) clearInterval(watchdog);
+  watchdog = null;
+  const hs = [...handlers.values()];
+  handlers.clear();
+  for (const h of hs) h({ type: "error", message });
+}
 
 function getWorker(): Worker {
-  worker ??= new Worker(new URL("./solver.worker.ts", import.meta.url), {
+  if (worker) return worker;
+  const w = new Worker(new URL("./solver.worker.ts", import.meta.url), {
     type: "module",
   });
-  return worker;
+  w.onmessage = (e: MessageEvent) => {
+    lastHeard = Date.now();
+    handlers.get(e.data.id)?.(e.data);
+  };
+  w.onerror = (e) => resetWorker(e.message || "solver worker failed");
+  worker = w;
+  lastHeard = Date.now();
+  watchdog = setInterval(() => {
+    if (running && Date.now() - lastHeard > STUCK_MS)
+      resetWorker("the solver stopped responding; try again");
+  }, 5000);
+  return w;
 }
 
 function cancelRunning() {
   if (!running) return;
-  running.reject(new SolveCancelled());
+  const { id, reject } = running;
   running = null;
-  worker?.terminate(); // stop the work; a fresh worker is made on next use
-  worker = null;
+  handlers.delete(id);
+  // A worker that hasn't spoken in a while may be stuck mid-step and would
+  // never see the cancel (or the next solve): replace it instead.
+  if (Date.now() - lastHeard > STUCK_MS / 3) resetWorker("replaced");
+  else worker?.postMessage({ type: "cancel", id });
+  reject(new SolveCancelled());
 }
 
-/** Solve `spec` in the browser. `onProgress` gets exploitability readings. */
+/**
+ * Solve `spec` in the browser. With `trees` (richest first), the worker
+ * picks the first whose storage fits its memory budget; the result's
+ * `bet_tree` says which. `finish()` stops early and resolves with the
+ * solution so far.
+ */
 export function solveInBrowser(
   spec: SolveSpec,
   onProgress: (p: SolveProgress) => void,
-): { result: Promise<SolverOutput>; cancel: () => void } {
+  opts: { trees?: BetTree[]; onPlan?: (p: SolvePlan) => void } = {},
+): {
+  result: Promise<SolverOutput & { bet_tree: BetTree }>;
+  cancel: () => void;
+  finish: () => void;
+} {
   cancelRunning();
   const w = getWorker();
   const id = nextId++;
-  const result = new Promise<SolverOutput>((resolve, reject) => {
-    running = { id, reject };
-    w.onmessage = (e: MessageEvent) => {
-      const m = e.data;
-      if (m.id !== id) return;
-      if (m.type === "progress") {
-        onProgress({ iteration: m.iteration, pct_pot: m.pct_pot });
-        return;
-      }
-      running = null;
-      if (m.type === "done") resolve(JSON.parse(m.output) as SolverOutput);
-      else reject(new Error(m.message));
-    };
-    w.onerror = (e) => {
-      running = null;
-      worker = null; // a broken worker is not reused
-      reject(new Error(e.message || "solver worker failed"));
-    };
-    w.postMessage({ id, spec });
-  });
+  const result = new Promise<SolverOutput & { bet_tree: BetTree }>(
+    (resolve, reject) => {
+      running = { id, reject };
+      handlers.set(id, (m) => {
+        if (m.type === "plan") {
+          opts.onPlan?.(m as unknown as SolvePlan);
+          return;
+        }
+        if (m.type === "progress") {
+          onProgress({
+            iteration: m.iteration as number,
+            pct_pot: m.pct_pot as number | null,
+          });
+          return;
+        }
+        handlers.delete(id);
+        if (running?.id === id) running = null;
+        if (m.type === "done") return resolve(JSON.parse(m.output as string));
+        const message = m.message as string;
+        // A Rust panic poisons the module (and may wedge the pool): start over.
+        if (/unreachable|panicked/i.test(message)) resetWorker(message);
+        reject(new Error(message));
+      });
+      w.postMessage({ type: "solve", id, spec, trees: opts.trees });
+    },
+  );
   return {
     result,
     cancel: () => {
       if (running?.id === id) cancelRunning();
+    },
+    finish: () => {
+      if (running?.id === id) w.postMessage({ type: "finish", id });
     },
   };
 }
@@ -123,6 +187,6 @@ export function rangeEquityInBrowser(spec: {
       equityWorker = null; // don't reuse a broken worker
       reject(new Error(e.message || "equity worker failed"));
     };
-    w.postMessage({ id, spec, kind: "equity" });
+    w.postMessage({ type: "equity", id, spec });
   });
 }

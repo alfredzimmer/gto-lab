@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 use crate::cards::parse_board;
-use crate::solver::Solver;
+use crate::solver::{Hands, Solver};
 use crate::tree::{BetTree, Builder, Node};
 
 #[derive(Deserialize)]
@@ -210,7 +210,8 @@ pub struct TreeStats {
     pub chance: usize,
     pub terminal: usize,
     /// Bytes of regret + strategy-sum storage (the bulk of solver memory).
-    pub storage_bytes: usize,
+    /// u64: a flop tree can need over 4 GB, which overflows usize in WASM.
+    pub storage_bytes: u64,
 }
 
 #[derive(Serialize)]
@@ -236,7 +237,7 @@ fn count(node: &Node, s: &mut TreeStats, hands: [usize; 2], bytes_per_cell: usiz
         }
         Node::Decision { children, player, actions, .. } => {
             s.decision += 1;
-            s.storage_bytes += 2 * bytes_per_cell * actions.len() * hands[*player];
+            s.storage_bytes += (2 * bytes_per_cell * actions.len() * hands[*player]) as u64;
             for c in children {
                 count(c, s, hands, bytes_per_cell);
             }
@@ -255,10 +256,9 @@ fn collect(solver: &Solver, node: &Node, out: &mut Vec<NodeOut>, details: Option
             l.apply(&mut sigma, h);
         }
         let (ev, equity) = match &details {
-            Some((board, reach)) => (
-                Some(solver.hand_evs(node, [&reach[0], &reach[1]])),
-                Some(hand_equity(solver, board, reach)),
-            ),
+            Some((board, reach)) => {
+                (Some(solver.hand_evs(node, [&reach[0], &reach[1]])), Some(hand_equity(solver, board, reach)))
+            }
             None => (None, None),
         };
         out.push(NodeOut {
@@ -305,6 +305,57 @@ fn hand_equity(solver: &Solver, board: &[u8], reach: &[Vec<f32>; 2]) -> [Vec<f32
     })
 }
 
+/// Parse and validate a spec (shared by `Session::new` and `estimate_bytes`,
+/// so a bad spec is an `Err`, never a panic that would poison a WASM module).
+fn parse_spec(spec_json: &str) -> Result<(Spec, Vec<u8>), String> {
+    let spec: Spec = serde_json::from_str(spec_json).map_err(|e| format!("bad spec: {e}"))?;
+    let board = parse_board(&spec.board)?;
+    if spec.oop.len() != 1326 || spec.ip.len() != 1326 {
+        return Err("oop and ip must each have 1326 weights".into());
+    }
+    if spec.iterations == 0 || spec.report_every == 0 {
+        return Err("iterations and report_every must be at least 1".into());
+    }
+    for (len, street) in [(3, "flop"), (4, "turn"), (5, "river")] {
+        if board.len() <= len && !spec.bet_tree.streets.contains_key(street) {
+            return Err(format!("bet_tree has no \"{street}\" entry, which this board reaches"));
+        }
+    }
+    Ok((spec, board))
+}
+
+type Swaps = Vec<([u8; 2], Vec<u16>)>;
+
+/// The public tree for a validated spec, with the suit swaps it was built under.
+fn build_root(spec: &Spec, board: &[u8]) -> (Node, Swaps) {
+    // Only swaps that also fix the starting board: the history before a
+    // chance node is symmetric only under those.
+    let mut swaps = if spec.isomorphism { crate::iso::range_swaps([&spec.oop, &spec.ip], board) } else { vec![] };
+    // A lock that isn't symmetric under a swap breaks that symmetry.
+    swaps.retain(|(_, perm)| {
+        spec.locks.iter().all(|l| {
+            l.strategy.iter().all(|row| row.len() == 1326 && (0..1326).all(|c| row[c] == row[perm[c] as usize]))
+        })
+    });
+    let swap_pairs: Vec<[u8; 2]> = swaps.iter().map(|(sw, _)| *sw).collect();
+    let root =
+        Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len(), swaps: &swap_pairs }
+            .build(board);
+    (root, swaps)
+}
+
+/// Bytes the solver would allocate for regrets and strategy sums (the bulk
+/// of its memory) on `spec`, without allocating them. Lets the browser pick
+/// the richest bet tree that fits.
+pub fn estimate_bytes(spec_json: &str) -> Result<f64, String> {
+    let (spec, board) = parse_spec(spec_json)?;
+    let (root, _) = build_root(&spec, &board);
+    let hands = [Hands::new(&spec.oop, &board).len(), Hands::new(&spec.ip, &board).len()];
+    let mut stats = TreeStats::default();
+    count(&root, &mut stats, hands, if spec.compress { 2 } else { 4 });
+    Ok(stats.storage_bytes as f64)
+}
+
 pub struct Session {
     pub spec: Spec,
     /// Identifies the game (everything in the spec but the run settings);
@@ -319,29 +370,8 @@ pub struct Session {
 
 impl Session {
     pub fn new(spec_json: &str) -> Result<Session, String> {
-        let spec: Spec = serde_json::from_str(spec_json).map_err(|e| format!("bad spec: {e}"))?;
-        let board = parse_board(&spec.board)?;
-        if spec.oop.len() != 1326 || spec.ip.len() != 1326 {
-            return Err("oop and ip must each have 1326 weights".into());
-        }
-        if spec.iterations == 0 || spec.report_every == 0 {
-            return Err("iterations and report_every must be at least 1".into());
-        }
-        for (len, street) in [(3, "flop"), (4, "turn"), (5, "river")] {
-            if board.len() <= len && !spec.bet_tree.streets.contains_key(street) {
-                return Err(format!("bet_tree has no \"{street}\" entry, which this board reaches"));
-            }
-        }
-        // Only swaps that also fix the starting board: the history before a
-        // chance node is symmetric only under those.
-        let mut swaps = if spec.isomorphism { crate::iso::range_swaps([&spec.oop, &spec.ip], &board) } else { vec![] };
-        // A lock that isn't symmetric under a swap breaks that symmetry.
-        swaps.retain(|(_, perm)| {
-            spec.locks.iter().all(|l| l.strategy.iter().all(|row| row.len() == 1326 && (0..1326).all(|c| row[c] == row[perm[c] as usize])))
-        });
-        let swap_pairs: Vec<[u8; 2]> = swaps.iter().map(|(sw, _)| *sw).collect();
-        let root = Builder { pot: spec.pot, stack: spec.stack, bt: &spec.bet_tree, start_len: board.len(), swaps: &swap_pairs }
-            .build(&board);
+        let (spec, board) = parse_spec(spec_json)?;
+        let (root, swaps) = build_root(&spec, &board);
         let mut solver = Solver::new(&board, [&spec.oop, &spec.ip], spec.pot, root, &swaps, spec.compress)?;
         let cap = spec.rake_cap.unwrap_or(f64::INFINITY);
         if !(0.0..1.0).contains(&spec.rake_rate) || !(cap >= 0.0) {
@@ -358,7 +388,10 @@ impl Session {
             let combos = [&solver.hands[0].combo[..], &solver.hands[1].combo[..]];
             apply_locks(&mut solver.root, &spec.locks, combos, &mut found)?;
             if let Some(k) = found.iter().position(|f| !f) {
-                return Err(format!("lock path {:?} is not a decision node on the starting street", spec.locks[k].path));
+                return Err(format!(
+                    "lock path {:?} is not a decision node on the starting street",
+                    spec.locks[k].path
+                ));
             }
         }
         let mut stats = TreeStats::default();
@@ -435,7 +468,7 @@ impl Session {
 
     /// `write_checkpoint` into memory.
     pub fn checkpoint(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.stats.storage_bytes + 64);
+        let mut out = Vec::with_capacity(self.stats.storage_bytes as usize + 64);
         self.write_checkpoint(&mut out).expect("writing to memory");
         out
     }
@@ -472,6 +505,18 @@ impl Session {
             }
         }
         out
+    }
+
+    /// Measure exploitability now (unless the last report is already for the
+    /// current iteration) and stop: for a caller that ends a solve early.
+    pub fn finish(&mut self) {
+        let t = self.solver.iterations;
+        if t > 0 && self.trace.last().is_none_or(|r| r.iteration != t) {
+            let (b, bb, pct) = self.solver.exploitability();
+            self.br = b;
+            self.trace.push(Report { iteration: t, seconds: 0.0, bb, pct_pot: pct });
+        }
+        self.done = true;
     }
 
     /// The solution as JSON (same schema the CLI writes).

@@ -171,4 +171,18 @@ describe("bet tree description", () => {
       "flop 33% / 75%, turn 66%, river 75%; 1 raise per street (3× or all-in)",
     );
   });
+  test("describes streets that raise differently one by one", () => {
+    expect(
+      describeBetTree({
+        streets: {
+          flop: { bets: [0.33, 0.75], raises: [3], raise_all_in: false },
+          turn: { bets: [0.66], raises: [], raise_all_in: false },
+          river: { bets: [0.75], raises: [] },
+        },
+        max_raises: 1,
+      }),
+    ).toBe(
+      "flop 33% / 75% (raise 3×), turn 66% (no raises), river 75% (raise all-in)",
+    );
+  });
 });

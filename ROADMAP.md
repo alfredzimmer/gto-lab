@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last updated 2026-11-30. Measured numbers and how they were produced:
+_Last updated 2026-12-01. Measured numbers and how they were produced:
 [`solver/VERIFICATION.md`](solver/VERIFICATION.md)._
 
 ## Direction
@@ -28,8 +28,8 @@ A small, fixed bet tree is what keeps step 2 tractable.
 | 1 | Fixed bet tree as config | done (#15) |
 | 2 | Tabular postflop solver: numpy reference + native Rust port | done (#15, #16); flop speed below target |
 | 3 | 6-max preflop solver + postflop spot export | done (#17); realization factors are placeholders |
-| 4 | Precomputed spot library | started: BTN vs BB single-raised pot on 6 flops, shown at `/postflop` |
-| 5 | Product: show the solutions in the app | Study area (Preflop · Flop) redesigned per `docs/design/` |
+| 4 | Precomputed spot library | started: BTN vs BB single-raised pot on 6 flops; every other flop is solved in the browser |
+| 5 | Product: show the solutions in the app | Study covers every heads-up pot (85) and any flop, preflop to river |
 
 ## Done
 
@@ -113,7 +113,21 @@ textures. More spots and flops are a matter of compute time.
   approach, but it isn't guaranteed to match a full-game solve. Each re-solve
   reports its own exploitability.
 
-**Any flop.**
+**Any flop in any pot, solved in the browser (2026-12-01).**
+- All 85 heads-up pots (15 position pairs × SRP / 3-bet / 4-bet) take any
+  flop. The flop is solved in a Web Worker on a multithreaded WASM build
+  (rayon over shared memory; needs the COOP/COEP headers).
+- Memory sets the tree. The worker estimates storage and takes the richest
+  tree in `src/lib/gto/trees.ts` that fits ~1.7 GB, using 16-bit regrets and
+  strategy sums. 3-bet and 4-bet pots get the library tree. Wide
+  single-raised pots get `FLOP_LEAN`: flop sizes and raise as the library,
+  but no turn or river raises.
+- Typical solve: 1–3 minutes to 0.5% pot on an M5 (numbers in
+  `solver/VERIFICATION.md`). Users can stop early and see the solution so far.
+- Library flops still load instantly and exactly. The nearest-texture
+  approximation below is no longer used by the UI.
+
+**Any flop (library approximation, superseded).**
 - Flops are grouped into 1,755 suit-canonical classes, using the same rule in
   Python and TypeScript (tested on all 22,100 flops).
 - A class that's solved shows exactly, relabelled into the user's suits.
@@ -150,7 +164,9 @@ Then:
   the product on Study.
 - Next, without waiting for Phase 4: a preflop trainer mode graded against
   the solver, then turn and river spots (fast enough to solve already).
-- Spot picker (positions, pot type, flop) in `/study`.
+- ~~Spot picker (positions, pot type, flop) in `/study`.~~ Done.
+- Richer browser trees for single-raised pots (turn raises): needs less memory per
+  river node, e.g. turn/river suit isomorphism or pruning near-zero-weight combos.
 - Grade decisions by EV loss against the tabular solution, reusing the
   existing EV-loss grading.
 - Retire the Deep CFR network (`/ranges`) once Study covers its use.

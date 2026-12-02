@@ -2,29 +2,34 @@
 //! (src/lib/gto/solver.worker.ts), so the page can show progress and stop at
 //! a target exploitability.
 
-use std::cell::RefCell;
+use std::sync::Mutex;
 
 use wasm_bindgen::prelude::*;
 
 use crate::api::Session;
 use crate::cards::parse_board;
 
-thread_local! {
-    static LAST_PANIC: RefCell<String> = const { RefCell::new(String::new()) };
-}
+/// Shared by every thread: in the threaded build a panic usually happens on
+/// a pool thread, and the solver worker is the one that reads it. (If the
+/// panicking pool thread traps while the solver worker waits in a rayon
+/// join, the worker can't read it at all; the page's watchdog in
+/// solver-client.ts replaces a worker that goes silent.)
+static LAST_PANIC: Mutex<String> = Mutex::new(String::new());
 
 /// Keep the panic message: a panic in WASM aborts with a bare "unreachable".
 #[wasm_bindgen(start)]
 pub fn start() {
     std::panic::set_hook(Box::new(|info| {
-        LAST_PANIC.with(|p| *p.borrow_mut() = info.to_string());
+        if let Ok(mut p) = LAST_PANIC.lock() {
+            *p = info.to_string();
+        }
     }));
 }
 
 /// The message of the last Rust panic, or "" if none.
 #[wasm_bindgen]
 pub fn last_panic() -> String {
-    LAST_PANIC.with(|p| p.borrow().clone())
+    LAST_PANIC.lock().map(|p| p.clone()).unwrap_or_default()
 }
 
 #[wasm_bindgen]
@@ -50,6 +55,12 @@ impl WasmSolver {
         self.session.done()
     }
 
+    /// Stop early: measures exploitability for the current iterate so the
+    /// output reports it. `output()` is then the solution so far.
+    pub fn finish(&mut self) {
+        self.session.finish();
+    }
+
     pub fn iterations(&self) -> u32 {
         self.session.solver.iterations
     }
@@ -58,6 +69,12 @@ impl WasmSolver {
     pub fn output(&self) -> String {
         self.session.output_json(0.0)
     }
+}
+
+/// Bytes of regret/strategy storage a solve of `spec` would need (see api.rs).
+#[wasm_bindgen]
+pub fn estimate_bytes(spec: &str) -> Result<f64, JsValue> {
+    crate::api::estimate_bytes(spec).map_err(|e| JsValue::from_str(&e))
 }
 
 #[derive(serde::Deserialize)]
@@ -79,4 +96,71 @@ pub fn range_equity(spec: &str) -> Result<String, JsValue> {
     let r = crate::equity::range_equity(&board, [&s.oop, &s.ip]).map_err(|e| JsValue::from_str(&e))?;
     let round = |v: &Vec<f64>| -> Vec<f64> { v.iter().map(|x| (x * 1e4).round() / 1e4).collect() };
     Ok(serde_json::json!({ "hands": r.hands, "equity": [round(&r.equity[0]), round(&r.equity[1])] }).to_string())
+}
+// ---------- threads (wasm-threads feature) ----------
+//
+// rayon's global pool, with each pool thread hosted by a Web Worker that
+// instantiates this same module on the shared memory. Order matters, since
+// rayon's build_global waits for every thread to start:
+//   1. prepare_pool(n)                       (solver worker)
+//   2. n workers each call run_pool_thread() (blocks for the pool's life)
+//   3. build_pool()                          (solver worker)
+// The JS side is src/lib/gto/solver.worker.ts + solver-thread.worker.ts.
+
+#[cfg(feature = "parallel")]
+mod pool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::Mutex;
+
+    use wasm_bindgen::prelude::*;
+
+    // Separate locks: waiting pool threads hold RX, build_pool needs TX.
+    static TX: Mutex<Option<(Sender<rayon::ThreadBuilder>, usize)>> = Mutex::new(None);
+    static RX: Mutex<Option<Receiver<rayon::ThreadBuilder>>> = Mutex::new(None);
+
+    static BUILT: AtomicBool = AtomicBool::new(false);
+
+    /// Returns false (and does nothing) if a pool was already prepared or
+    /// `n` is 0; then start no workers.
+    #[wasm_bindgen]
+    pub fn prepare_pool(n: usize) -> bool {
+        if n == 0 || BUILT.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let (tx, rx) = channel();
+        *TX.lock().unwrap() = Some((tx, n));
+        *RX.lock().unwrap() = Some(rx);
+        true
+    }
+
+    /// Start rayon's global pool on the workers already in run_pool_thread.
+    /// Returns false if a global pool already existed.
+    #[wasm_bindgen]
+    pub fn build_pool() -> bool {
+        let Some((tx, n)) = TX.lock().unwrap().take() else {
+            return false;
+        };
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .spawn_handler(move |t| tx.send(t).map_err(|e| std::io::Error::other(e.to_string())))
+            .build_global()
+            .is_ok()
+    }
+
+    /// Body of one pool thread: waits for its rayon thread, then runs it for
+    /// the pool's life.
+    #[wasm_bindgen]
+    pub fn run_pool_thread() {
+        let t = {
+            let rx = RX.lock().unwrap();
+            // Holding the lock while waiting is fine: build_pool sends every
+            // thread before it waits, and each receive is immediate after that.
+            rx.as_ref().and_then(|r| r.recv().ok())
+        };
+        // No builder: the pool was never built (or failed); just return.
+        if let Some(t) = t {
+            t.run();
+        }
+    }
 }

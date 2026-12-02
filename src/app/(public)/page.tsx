@@ -3,7 +3,7 @@ import Link from "next/link";
 const FACTS = [
   { label: "Format", value: "6-max · 100bb" },
   { label: "Preflop", value: "every position & line" },
-  { label: "Flop", value: "exact exploitability per board" },
+  { label: "Postflop", value: "any pot, any board, solved in browser" },
   { label: "Solver", value: "own CFR, open source" },
 ];
 
@@ -17,11 +17,13 @@ export default function HomePage() {
         <h1 className="mt-4 text-5xl font-semibold tracking-tight text-ink leading-[1.05]">
           Study solved 6-max poker,
           <br />
-          <span className="text-ink-2">from the first open to the flop.</span>
+          <span className="text-ink-2">from the first open to the river.</span>
         </h1>
         <p className="mt-6 max-w-xl text-[15px] leading-relaxed text-ink-2">
-          Walk any line and see the strategy for every hand, combo by combo,
-          with how exploitable each solution is shown next to it.
+          Pick any of the 85 heads-up pots between any two positions, deal any
+          flop, and the solver runs right in your browser. See the strategy for
+          every hand, combo by combo, with each solution&apos;s exact
+          exploitability next to it.
         </p>
         <div className="mt-10 flex gap-3">
           <Link
