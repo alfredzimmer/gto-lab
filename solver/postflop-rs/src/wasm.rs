@@ -2,29 +2,31 @@
 //! (src/lib/gto/solver.worker.ts), so the page can show progress and stop at
 //! a target exploitability.
 
-use std::cell::RefCell;
+use std::sync::Mutex;
 
 use wasm_bindgen::prelude::*;
 
 use crate::api::Session;
 use crate::cards::parse_board;
 
-thread_local! {
-    static LAST_PANIC: RefCell<String> = const { RefCell::new(String::new()) };
-}
+/// Shared by every thread: in the threaded build a panic usually happens on
+/// a pool thread, and the solver worker is the one that reads it.
+static LAST_PANIC: Mutex<String> = Mutex::new(String::new());
 
 /// Keep the panic message: a panic in WASM aborts with a bare "unreachable".
 #[wasm_bindgen(start)]
 pub fn start() {
     std::panic::set_hook(Box::new(|info| {
-        LAST_PANIC.with(|p| *p.borrow_mut() = info.to_string());
+        if let Ok(mut p) = LAST_PANIC.lock() {
+            *p = info.to_string();
+        }
     }));
 }
 
 /// The message of the last Rust panic, or "" if none.
 #[wasm_bindgen]
 pub fn last_panic() -> String {
-    LAST_PANIC.with(|p| p.borrow().clone())
+    LAST_PANIC.lock().map(|p| p.clone()).unwrap_or_default()
 }
 
 #[wasm_bindgen]
