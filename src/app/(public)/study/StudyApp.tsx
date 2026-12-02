@@ -299,7 +299,10 @@ export default function StudyApp() {
     (cards: string[]) => {
       if (!spot || !tree) return;
       stopSolve();
+      // A new flop replaces the old one (and anything kept after it) now,
+      // not when its solve finishes.
       setLinePre(pre);
+      setLineStreets([]);
       setCursor(null);
       chooseFlop(null);
       setFlopError(null);
@@ -808,10 +811,13 @@ export default function StudyApp() {
   } else if (solving) {
     const isFlop = solving.street === "Flop";
     current = (
-      <div className="px-3 py-2">
+      <div className="px-3 py-1.5">
         {solving.error ? (
           <>
-            <p className="text-[12px] text-warn max-w-[440px]">
+            <p
+              className="text-[12px] leading-4 text-warn max-w-[440px] line-clamp-2"
+              title={solving.error}
+            >
               Couldn&apos;t solve the {solving.street.toLowerCase()} (
               {solving.card}): {solving.error}
             </p>
@@ -826,8 +832,9 @@ export default function StudyApp() {
               </div>
             ) : (
               cur && (
-                <div className="mt-1.5 w-[440px]">
+                <div className="mt-1 w-[400px]">
                   <CardPicker
+                    size="xs"
                     dead={new Set(boardCards(cur.sol.sol.flop))}
                     onPick={deal}
                   />
@@ -843,7 +850,7 @@ export default function StudyApp() {
             target={solving.target}
             detail={
               solving.plan
-                ? `${isFlop ? "Solving" : "Re-solving"} in your browser on ${solving.plan.threads} thread${solving.plan.threads === 1 ? "" : "s"} · ${fmtBytes(solving.plan.bytes)} · tree: ${describeBetTree(solving.plan.tree)}`
+                ? `${solving.plan.threads} thread${solving.plan.threads === 1 ? "" : "s"} · ${fmtBytes(solving.plan.bytes)} · ${describeBetTree(solving.plan.tree)}`
                 : "Starting the solver…"
             }
             onFinish={
@@ -857,8 +864,8 @@ export default function StudyApp() {
     );
   } else if (phase === "pick" && spot) {
     current = (
-      <div className="px-3 py-2 min-w-[220px]">
-        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
+      <div className="px-3 py-1.5 min-w-[220px] max-w-[420px]">
+        <span className="block font-mono text-[10px] uppercase tracking-[0.12em] text-accent leading-4">
           Deal the flop
         </span>
         <div className="mt-1.5 flex items-center gap-1.5">
@@ -870,28 +877,30 @@ export default function StudyApp() {
           </TermButton>
           <TermButton onClick={randomFlop}>Random</TermButton>
         </div>
-        <p className="mt-1.5 text-[11px] text-ink-3 max-w-[360px]">
+        {/* One line each, so the slot keeps its height. */}
+        <p className="mt-1.5 text-[11px] leading-4 text-ink-3 truncate">
           {spotFlops.length > 0
-            ? `${spotFlops.length} flop${spotFlops.length === 1 ? " is" : "s are"} precomputed for this pot; any other is solved in your browser.`
-            : "Any flop is solved in your browser, usually in 1–3 minutes."}
+            ? `${spotFlops.length} precomputed (instant); others solve in 1–3 min`
+            : "Solved in your browser, usually in 1–3 min"}
         </p>
         {spot.rare && (
-          <p className="mt-1 text-[11px] text-ink-2 max-w-[360px]">
-            This pot almost never happens; its preflop ranges rest on little
-            data.
+          <p className="text-[11px] leading-4 text-ink-2 truncate">
+            Rare pot: its preflop ranges rest on little data
           </p>
         )}
         {indexFailed && (
-          <p className="mt-1 text-[11px] text-ink-2 max-w-[360px]">
-            Couldn&apos;t load the flop library; flops are still solved in your
-            browser.
+          <p className="text-[11px] leading-4 text-ink-2 truncate">
+            Flop library didn&apos;t load; flops still solve here
           </p>
         )}
         {flop && cursor === null && !lineStreets.length && !flopError && (
-          <p className="mt-1 text-[11px] text-ink-3">Loading flop…</p>
+          <p className="text-[11px] leading-4 text-ink-3">Loading flop…</p>
         )}
         {flopError && (
-          <p className="mt-1 text-[11px] text-warn max-w-[360px]">
+          <p
+            className="text-[11px] leading-4 text-warn truncate"
+            title={flopError}
+          >
             {flopError}
           </p>
         )}
@@ -899,12 +908,13 @@ export default function StudyApp() {
     );
   } else if (canDeal && cur) {
     current = (
-      <div className="px-3 py-2">
-        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
+      <div className="px-3 py-1.5">
+        <span className="block font-mono text-[10px] uppercase tracking-[0.12em] text-accent leading-4">
           Deal the {STREET_NAME[boardLen + 1].toLowerCase()}
         </span>
-        <div className="mt-1.5 w-[440px]">
+        <div className="mt-1 w-[400px]">
           <CardPicker
+            size="xs"
             dead={new Set(boardCards(cur.sol.sol.flop))}
             onPick={deal}
           />

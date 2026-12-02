@@ -43,8 +43,8 @@
   color-scheme: dark;
   /* Header height, used by full-height pages (single source). */
   --header-h: 2.75rem;
-  /* study action line: a decision with four options */
-  --line-h: 8.75rem;
+  /* study action line: fits a decision with four options, compactly */
+  --line-h: 7rem;
   --gto-fold: #3987e5;
   --gto-call: #199e70;
   --gto-raise-half: #dc6462;
