@@ -7,7 +7,7 @@
  * text next to a swatch, so colour is never the only signal.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type EquityCurve, pointAt } from "@/lib/gto/equity-chart";
 
 /* ---------- primitives ---------- */
@@ -94,7 +94,7 @@ export function CardChip({
   size = "md",
 }: {
   card: string;
-  size?: "sm" | "md";
+  size?: "xs" | "sm" | "md";
 }) {
   const s = SUIT[card[1]];
   return (
@@ -102,7 +102,11 @@ export function CardChip({
       role="img"
       aria-label={`${card[0]} of ${s?.name ?? card[1]}`}
       className={`inline-flex items-center justify-center gap-px rounded-chip bg-surface-2 border border-line-strong font-mono font-semibold ${
-        size === "sm" ? "h-6 px-1 text-[12px]" : "h-8 px-1.5 text-sm"
+        size === "xs"
+          ? "h-[18px] w-full px-0.5 text-[11px] leading-none"
+          : size === "sm"
+            ? "h-6 px-1 text-[12px]"
+            : "h-8 px-1.5 text-sm"
       } ${s?.cls ?? ""}`}
     >
       <span aria-hidden>{card[0]}</span>
@@ -146,16 +150,24 @@ export function ActionLine({
 }) {
   const split = items.findIndex((it) => it.future);
   const at = split < 0 ? items.length : split;
+  // A long hand scrolls sideways: keep the decision on screen as it moves.
+  const slotRef = useRef<HTMLLIElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when the slot moves along the line
+  useEffect(() => {
+    slotRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [at, items.length]);
   const slot = current ? (
     <li
       key="current"
-      className="shrink-0 bg-surface-2 border-t-2 border-accent overflow-y-auto"
+      ref={slotRef}
+      className="shrink-0 bg-surface-2 border-t-2 border-accent"
     >
       {current}
     </li>
   ) : null;
-  // Fixed height (fits a decision with four options), so the page below
-  // doesn't jump as decisions with fewer or more options come and go.
+  // Fixed height, so the page below doesn't jump between decisions with 2
+  // and 4 options. Everything that goes in the slot is laid out compactly
+  // enough to fit (a decision with four options, the turn/river picker).
   return (
     <ol
       aria-label="Action line"
@@ -233,21 +245,21 @@ export function ToAct({
   lineNext?: string;
 }) {
   return (
-    <div className="px-3 py-2 min-w-[190px]">
-      <div className="flex items-baseline justify-between gap-3">
+    <div className="px-3 py-1.5 min-w-[190px]">
+      <div className="flex items-baseline justify-between gap-3 leading-4">
         <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
           {who} to act
         </span>
         {sub && <span className="font-mono text-[11px] text-ink-3">{sub}</span>}
       </div>
-      <div className="mt-1 flex flex-col">
+      <div className="mt-0.5 flex flex-col">
         {options.map((o) => (
           <button
             key={o.token}
             type="button"
             onClick={() => onPick(o.token)}
             title={o.token === lineNext ? "Next on the line" : undefined}
-            className={`group flex items-center justify-between gap-4 rounded-chip px-1.5 py-[3px] -mx-1.5 hover:bg-surface-1 outline-none focus-visible:ring-2 focus-visible:ring-accent ${o.token === lineNext ? "ring-1 ring-line-strong" : ""}`}
+            className={`group flex items-center justify-between gap-4 rounded-chip px-1.5 leading-[19px] -mx-1.5 hover:bg-surface-1 outline-none focus-visible:ring-2 focus-visible:ring-accent ${o.token === lineNext ? "ring-1 ring-line-strong" : ""}`}
           >
             <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
               <Swatch color={o.color} />
@@ -652,11 +664,14 @@ export function CardPicker({
   dead,
   selected,
   onPick,
+  size = "sm",
 }: {
   dead: Set<string>;
   /** cards picked so far (multi-card picks, e.g. a flop) */
   selected?: Set<string>;
   onPick: (card: string) => void;
+  /** "xs" fits inside the action line */
+  size?: "xs" | "sm";
 }) {
   return (
     <div
@@ -675,9 +690,9 @@ export function CardPicker({
               onClick={() => onPick(card)}
               aria-label={`Deal ${card}`}
               aria-pressed={selected ? selected.has(card) : undefined}
-              className={`rounded-chip outline-none ${selected?.has(card) ? "ring-2 ring-accent" : ""} focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-20 disabled:pointer-events-none hover:brightness-125`}
+              className={`flex leading-none rounded-chip outline-none ${selected?.has(card) ? "ring-2 ring-accent" : ""} focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-20 disabled:pointer-events-none hover:brightness-125`}
             >
-              <CardChip card={card} size="sm" />
+              <CardChip card={card} size={size} />
             </button>
           );
         }),
@@ -717,8 +732,8 @@ export function SolveProgressBar({
             Math.max(0, Math.log(20 / pctPot) / Math.log(20 / target)),
           );
   return (
-    <div className="min-w-[240px]">
-      <div className="flex items-baseline justify-between gap-3">
+    <div className="min-w-[240px] max-w-[440px]">
+      <div className="flex items-baseline justify-between gap-3 leading-4">
         <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-accent">
           Solving {street}
         </span>
@@ -727,21 +742,24 @@ export function SolveProgressBar({
           {pctPot !== null && ` · ${pctPot.toFixed(2)}% pot`}
         </span>
       </div>
-      <div className="mt-2 h-1 rounded-full bg-surface-1 overflow-hidden">
+      <div className="mt-1.5 h-1 rounded-full bg-surface-1 overflow-hidden">
         <div
           className="h-full bg-accent transition-[width] duration-300"
           style={{ width: `${frac * 100}%` }}
         />
       </div>
-      <p className="mt-1.5 text-[11px] text-ink-3 max-w-[440px]">
+      {/* One line, so the slot never grows; the full text is on hover. */}
+      <p
+        className="mt-1.5 text-[11px] leading-4 text-ink-3 truncate"
+        title={`${detail ?? "Re-solving in your browser"} · stops at ${target}% pot exploitability`}
+      >
         {detail ?? "Re-solving in your browser"} · stops at {target}% pot
-        exploitability.
       </p>
       {onFinish && (
         <button
           type="button"
           onClick={onFinish}
-          className="mt-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-accent hover:underline outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-chip px-1 -mx-1"
+          className="mt-1 font-mono text-[10px] leading-4 uppercase tracking-[0.12em] text-accent hover:underline outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-chip px-1 -mx-1"
         >
           Stop &amp; show current solution
         </button>

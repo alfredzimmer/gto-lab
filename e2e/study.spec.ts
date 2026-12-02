@@ -27,6 +27,19 @@ async function buildFlop(page: Page, cards: string[]) {
   await expect(dialog).toBeHidden();
 }
 
+/** The decision slot shows everything without scrolling. */
+async function expectSlotFits(page: Page) {
+  const r = await page.evaluate(() => {
+    const ol = document.querySelector('ol[aria-label="Action line"]');
+    const slot =
+      ol &&
+      [...ol.children].find((li) => li.className.includes("border-accent"));
+    return slot ? { need: slot.scrollHeight, have: slot.clientHeight } : null;
+  });
+  expect(r).not.toBeNull();
+  expect(r?.need).toBeLessThanOrEqual(r?.have ?? 0);
+}
+
 const exploitability = (page: Page) =>
   page.getByText(/^Exploitability/i).locator("..");
 
@@ -70,6 +83,7 @@ test("a built flop is solved in the browser, then a turn is re-solved", async ({
       .first()
       .click();
   await expect(page.getByText(/Deal the turn/i)).toBeVisible();
+  await expectSlotFits(page); // the 52-card picker fits the fixed-height line
   await page.getByRole("button", { name: "Deal 2c", exact: true }).click();
   await expect(exploitability(page)).toContainText(/re-solved/i, {
     timeout: 120_000,
@@ -205,4 +219,25 @@ test("going back keeps the rest of the line until a different action or Undo", a
   await expect(shownItems).toHaveCount(1);
   // The line keeps one height whatever the decision on screen.
   expect(await height()).toBe(h0);
+});
+
+test("Random deals a new flop each time, also after going back", async ({
+  page,
+}) => {
+  await openSpot(page, "UTG-r2.5_BB-r10_UTG-r23_BB-c");
+  await expectSlotFits(page);
+  const flopItem = page
+    .getByRole("list", { name: "Action line" })
+    .getByRole("button", { name: /^Flop .*Choose another/ });
+  const seen = new Set<string>();
+  for (let i = 0; i < 3; i++) {
+    await page.getByRole("button", { name: "Random", exact: true }).click();
+    // The old flop leaves the line at once, not when the new solve ends.
+    await expect(flopItem).toHaveCount(0);
+    await expect(page.getByText(/to act/i)).toBeVisible({ timeout: 60_000 });
+    await expectSlotFits(page);
+    seen.add((await flopItem.getAttribute("aria-label")) ?? "");
+    await flopItem.click(); // back to the flop; the line is kept
+  }
+  expect(seen.size).toBe(3);
 });
