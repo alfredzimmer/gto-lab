@@ -40,6 +40,8 @@ type Lib = Pick<
 const BUDGET_MT = 1.7e9;
 /** Single-threaded solves are ~5x slower, so they get smaller trees. */
 const BUDGET_ST = 0.9e9;
+/** Storage beyond which a solve can't fit in 4 GB of WebAssembly memory. */
+const HARD_LIMIT = 3.2e9;
 
 const origin = self.location.origin;
 
@@ -64,8 +66,9 @@ async function startMt(): Promise<{ lib: Lib; threads: number }> {
     1,
     Math.min(16, (self.navigator.hardwareConcurrency || 4) - 1),
   );
-  mt.prepare_pool(threads);
-  await Promise.all(
+  if (!mt.prepare_pool(threads)) throw new Error("thread pool already set up");
+  const spawned: Worker[] = [];
+  const started = Promise.all(
     Array.from(
       { length: threads },
       () =>
@@ -74,12 +77,26 @@ async function startMt(): Promise<{ lib: Lib; threads: number }> {
             new URL("./solver-thread.worker.ts", import.meta.url),
             { type: "module" },
           );
-          w.onmessage = () => resolve();
+          spawned.push(w);
+          w.onmessage = (e: MessageEvent<{ ok: boolean; error?: string }>) =>
+            e.data.ok
+              ? resolve()
+              : reject(new Error(e.data.error || "thread failed"));
           w.onerror = (e) => reject(new Error(e.message || "thread failed"));
           w.postMessage({ module, memory });
         }),
     ),
   );
+  // A thread that never reports would otherwise leave every solve waiting.
+  const timeout = new Promise<never>((_, reject) =>
+    setTimeout(() => reject(new Error("solver threads didn't start")), 20000),
+  );
+  try {
+    await Promise.race([started, timeout]);
+  } catch (e) {
+    for (const w of spawned) w.terminate();
+    throw e;
+  }
   if (!mt.build_pool()) throw new Error("thread pool already built");
   return { lib: mt, threads };
 }
@@ -134,6 +151,11 @@ async function solve(
       tree = t;
       if (bytes <= budget) break;
     }
+    // WebAssembly memory stops at 4 GB; past this the allocation would abort.
+    if (bytes > HARD_LIMIT)
+      throw new Error(
+        `even the leanest tree needs ${(bytes / 1e9).toFixed(1)} GB, more than the browser can hold`,
+      );
     self.postMessage({
       id,
       type: "plan",
@@ -144,16 +166,15 @@ async function solve(
     await yieldNow();
     if (current !== id) return;
     solver = new lib.WasmSolver(JSON.stringify({ ...spec, bet_tree: tree }));
-    // One iteration per step when threaded (a flop iteration can take a
-    // second or two), a few when single-threaded small trees run fast.
-    const per = loaded.threads > 1 ? 1 : 2;
     while (!solver.done()) {
       if (current !== id) return;
       if (finishing.has(id)) {
         solver.finish();
         break;
       }
-      const reports = JSON.parse(solver.step(per)) as {
+      // One iteration per step: a flop iteration can take seconds, and
+      // finish/cancel/new solves are only seen between steps.
+      const reports = JSON.parse(solver.step(1)) as {
         iteration: number;
         pct_pot: number;
       }[];
