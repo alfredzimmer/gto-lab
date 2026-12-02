@@ -91,6 +91,54 @@ test("a built flop is solved in the browser, then a turn is re-solved", async ({
   expect(errors).toEqual([]);
 });
 
+test("a flop solved once loads instantly after a reload, in any suits", async ({
+  page,
+}) => {
+  const errors = watchErrors(page);
+  const spot = "UTG-r2.5_BB-r10_UTG-r23_BB-c"; // 4-bet pot: solves in seconds
+  await openSpot(page, spot);
+  await buildFlop(page, ["9s", "8s", "4d"]);
+  await expect(exploitability(page)).toContainText(/solved here/i, {
+    timeout: 120_000,
+  });
+  // The solve is saved in IndexedDB. Mark it with an exploitability no
+  // real solve reports, so the next check proves it came from storage.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          new Promise<number>((resolve) => {
+            const open = indexedDB.open("gto-lab");
+            open.onsuccess = () => {
+              const store = open.result
+                .transaction("flop-solves", "readwrite")
+                .objectStore("flop-solves");
+              const all = store.getAll();
+              all.onsuccess = () => {
+                for (const e of all.result)
+                  store.put({
+                    ...e,
+                    sol: { ...e.sol, exploitability_pct_pot: 0.0123 },
+                  });
+                resolve(all.result.length);
+              };
+            };
+            open.onerror = () => resolve(0);
+          }),
+      ),
+    )
+    .toBe(1);
+
+  // New page load; the same flop in other suits comes from storage.
+  await page.reload();
+  await openSpot(page, spot);
+  await buildFlop(page, ["9h", "8h", "4c"]);
+  await expect(exploitability(page)).toContainText("0.01% pot");
+  await expect(page.getByText(/Solving flop/i)).toHaveCount(0);
+  await expect(page.getByText(/to act/i)).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("stop & show returns the solution so far", async ({ page }) => {
   await openSpot(page, "BTN-r2.5_BB-r10_BTN-c"); // 3-bet pot
   await buildFlop(page, ["Ks", "Qd", "5c"]);
