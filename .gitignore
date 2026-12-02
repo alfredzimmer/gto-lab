@@ -45,3 +45,7 @@ next-env.d.ts
 .swc/
 # onnxruntime-web wasm runtime (copied from node_modules by prepare script)
 /public/ort/
+
+# playwright
+/e2e/results/
+/playwright-report/
