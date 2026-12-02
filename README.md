@@ -22,6 +22,70 @@ classes, plus exact tabular CFR on each postflop spot with a small, fixed bet tr
 trained with Deep CFR and served through ONNX was retired on 2026-12-02; it's in the git
 history before that date.)
 
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph build["«node» Build machine (offline)"]
+    direction TB
+    pre["«component»<br/>Preflop solver<br/>poker_solver/preflop"]
+    exporter["«script»<br/>Preflop exporter<br/>export_preflop_web.py"]
+    builder["«script»<br/>Library builder<br/>build_postflop_library.py"]
+    refsol["«component»<br/>NumPy reference solver<br/>poker_solver/postflop"]
+    rs["«component»<br/>postflop-rs (Rust)<br/>DCFR · exact best response"]
+    wasmbuild["«script»<br/>WASM build<br/>scripts/build-wasm.mjs"]
+  end
+
+  subgraph files["«artifacts» public/ (committed)"]
+    direction TB
+    pjson[("preflop-6max.json<br/>85 pots, both ranges")]
+    flopdata[("data/postflop/<br/>101 BTN vs BB flops")]
+    wasmfiles[("wasm/<br/>single-thread + threaded")]
+  end
+
+  subgraph browser["«node» Browser: Next.js app"]
+    direction TB
+    study["«component»<br/>Study page<br/>/study · StudyApp.tsx"]
+    pmodel["«module»<br/>Preflop model<br/>preflop.ts · practical.ts"]
+    flib["«module»<br/>Flop library<br/>postflop.ts · flops.ts"]
+    specs["«module»<br/>Solve specs<br/>streets.ts · trees.ts"]
+    client["«component»<br/>Solver client<br/>solver-client.ts"]
+    worker["«Web Worker»<br/>Solve worker<br/>solver.worker.ts"]
+    pool["«Web Worker» ×N<br/>Pool threads<br/>solver-thread.worker.ts"]
+  end
+
+  pre -->|solution| exporter
+  pre -->|ranges per pot| builder
+  rs -->|equity_169.json| pre
+  builder -->|runs native CLI| rs
+  refsol <-.->|parity tests| rs
+  rs -->|cargo + wasm-bindgen| wasmbuild
+
+  exporter -->|writes| pjson
+  builder -->|writes| flopdata
+  wasmbuild -->|emits| wasmfiles
+
+  study -->|walk preflop line| pmodel
+  study -->|solved flop| flib
+  study -->|any other flop / street| specs
+  pjson -->|fetch| pmodel
+  flopdata -->|fetch on demand| flib
+  specs -->|SolveSpec + bet trees| client
+  client -->|solve · finish · cancel| worker
+  worker -->|progress, result| client
+  wasmfiles -->|instantiate| worker
+  worker -->|spawns; shared wasm memory| pool
+
+  classDef rust stroke:#0f7a63,stroke-width:2px
+  class rs,wasmbuild,wasmfiles,worker,pool rust
+```
+
+The green-outlined components are one Rust crate. Offline, it solves the flop library
+and builds the preflop equity table. In the browser it runs as WebAssembly on a pool of Web
+Workers that share one memory. The threaded build needs the COOP/COEP headers set in
+`next.config.ts`; without them it runs on one thread, about 5× slower. Library flops, and
+suit relabellings of them, load from `public/data/` without running the solver.
+
 ## Getting started
 
 ```bash
