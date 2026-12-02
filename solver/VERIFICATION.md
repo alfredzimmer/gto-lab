@@ -85,6 +85,36 @@ thread is about 15 s/iteration, and threads stop helping beyond about 4. The
 roadmap target (a flop in minutes to < 0.5% pot) is **not met yet**; the planned
 fixes are in `ROADMAP.md` (Phase 4 prerequisites).
 
+### In the browser (WASM)
+
+Measured 2026-12-01 on an Apple M5 (10 cores), headless Chrome, threaded
+build with 9 pool threads, 16-bit storage, each pot's preflop ranges. Every
+browser flop solve stops at 0.5% pot or when the user stops it.
+
+| Spot | Tree picked | Result |
+|---|---|---|
+| BTN vs BB SRP, K♦8♥3♣ | `FLOP_LEAN` (1.36 GB) | 0.40% pot, 66 s |
+| CO vs BB SRP, Q♥Q♣2♣ | `FLOP_LEAN` | 0.38% pot, 102 s* |
+| SB vs BB SRP, K♥7♦2♣ (widest ranges) | `FLOP_LEAN` | 0.48% pot, 121 s* |
+| BTN vs BB 3-bet pot, 4♥4♠3♥ | library tree | 0.59% pot, ~70 s* |
+| UTG vs BB 4-bet pot, 9♠8♠4♦ | library tree | 0.46% pot, 3 s |
+| HJ vs SB 3-bet pot, turn K♥ after x-x on A♠8♦3♣ | library tree | 0.28–0.48% pot, seconds |
+
+\* measured before the solver's suit isomorphism and faster terminals
+(#28, #30) were merged; expect less now.
+
+What made it fit:
+
+| Change | Effect (measured) |
+|---|---|
+| `wasm_alloc.rs`: grow memory in 64 MB steps | 3-bet flop setup 17.6 s → 0.2 s |
+| `wasm_alloc.rs`: per-thread size-class free lists | without them 8 threads ran slower than 1 (6.0 vs 2.4 s/it, heap-lock contention); with them a 3-bet flop runs 0.35 s/it on 9 threads vs 2.0 s/it on 1 |
+| 16-bit storage (`compress`, `store.rs`) | half the memory |
+| Per-street raise options (`raise_all_in`, empty `raises`) | BTN vs BB SRP on K♦8♥3♣: library tree 4.46 GB → `FLOP_MID` 2.27 GB → `FLOP_LEAN` 1.36 GB (16-bit) |
+
+`TreeStats.storage_bytes` is a u64: as a 32-bit `usize` in WASM it wrapped
+(4.46 GB read as 0.16 GB), and the browser picked a tree that couldn't fit.
+
 ---
 
 ## Preflop solver (`poker_solver/preflop/`)

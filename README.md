@@ -5,11 +5,14 @@ Learn No-Limit Hold'em from an actual solver.
 The site at [gto-thingy.vercel.app](https://gto-thingy.vercel.app):
 
 - **Study** (`/study`): solved 6-max 100bb cash, as one continuous line from the first open
-  to the river. Preflop and flops come precomputed. Turns and rivers are re-solved
-  in your browser (the solver compiled to WebAssembly) once you deal the card.
+  to the river.
   - Preflop ranges for every position and line (open, 3-bet, squeeze, 4-bet, jam).
-  - Solved flops from those ranges, hand by hand and combo by combo, with each
-    solution's exact accuracy.
+  - Every heads-up pot that preflop reaches: 85 of them, covering all 15 position pairs
+    as single-raised, 3-bet and 4-bet pots. Walk the line or jump there with the spot picker.
+  - Any flop in any of those pots. Precomputed flops load instantly. Every other flop is
+    solved in your browser by the solver compiled to multithreaded WebAssembly, usually
+    in 1–3 minutes. Turns and rivers are re-solved the same way once you deal the card.
+    Each solution shows its exact exploitability.
 - **HU model** explorer (`/ranges`): the older heads-up 100bb strategy learned by Deep CFR
   (Brown et al. 2019), running in your browser via ONNX.
 
@@ -20,8 +23,8 @@ and papertrade.
 
 The solver is moving to a study-tool design: per-position 6-max preflop ranges, plus
 exact tabular CFR on each postflop spot with a small, fixed bet tree. Phases 0–3 of
-[`ROADMAP.md`](ROADMAP.md) are built (bet tree, postflop solver, native port, preflop solver).
-Next is precomputing a spot library and wiring it into the app.
+[`ROADMAP.md`](ROADMAP.md) are built (bet tree, postflop solver, native port, preflop solver),
+and the browser now solves any flop in any heads-up pot.
 
 ## Getting started
 
@@ -72,11 +75,17 @@ result = native.solve("Kh9d5c", (parse_range("22+, A2s+"), parse_range("55+, ATs
 ### Rebuild the in-browser solver (WASM)
 
 ```bash
-pnpm build:wasm   # needs rustup's stable toolchain + wasm32-unknown-unknown, and wasm-bindgen-cli
+rustup target add wasm32-unknown-unknown
+rustup toolchain install nightly --component rust-src --target wasm32-unknown-unknown
+pnpm build:wasm   # also needs wasm-bindgen-cli matching Cargo.lock
 ```
 
-This writes `src/lib/gto/wasm/postflop_rs.js` (glue) and `public/wasm/postflop_rs_bg.wasm`;
-both are committed, so the web build doesn't need Rust.
+This builds two variants: `postflop_rs` (single-threaded) and `postflop_rs_mt`
+(rayon on Web Workers over shared memory; needs nightly for `build-std` with atomics).
+Glue goes to `src/lib/gto/wasm/` and the `.wasm` files to `public/wasm/`. All are
+committed, so the web build doesn't need Rust. The threaded build needs a cross-origin
+isolated page: `next.config.ts` sends COOP/COEP headers on every route. Without them the
+worker falls back to the single-threaded build.
 
 ### Build the flop library for `/study`
 
