@@ -12,3 +12,10 @@ pub mod tree;
 
 #[cfg(feature = "wasm")]
 pub mod wasm;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_alloc;
+
+#[cfg(target_arch = "wasm32")]
+#[global_allocator]
+static ALLOC: wasm_alloc::WasmAlloc = wasm_alloc::WasmAlloc::new();
