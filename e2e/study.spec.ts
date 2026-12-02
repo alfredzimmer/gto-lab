@@ -105,7 +105,7 @@ test("common flops: precomputed flops load instantly, others solve", async ({
   await expect(page.getByText(/Solving flop/i)).toHaveCount(0);
 
   // Escape closes the dialog without dealing.
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
   await page.getByRole("button", { name: "Common flops" }).click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -157,4 +157,52 @@ test("a pot the solver never flats into uses a labelled typical range", async ({
   await expect(
     page.getByRole("alert").filter({ hasText: /typical range/ }),
   ).toContainText(/typical range/); // stays up
+});
+
+test("going back keeps the rest of the line until a different action or Undo", async ({
+  page,
+}) => {
+  await openSpot(page, "UTG-r2.5_BB-r10_UTG-c"); // UTG opens, BB 3-bets, UTG calls
+  const line = page.getByRole("list", { name: "Action line" });
+  const forward = line.getByRole("button", { name: /Jump forward to here/ });
+  const shownItems = line.getByRole("button", {
+    name: /Go back to this decision/,
+  });
+  const total = await shownItems.count();
+  expect(total).toBeGreaterThan(5);
+  const height = async () => (await line.boundingBox())?.height;
+  const h0 = await height();
+
+  // Back to UTG's open: nothing is removed, the rest is kept (dimmed).
+  await line.getByRole("button", { name: /^UTG Raise 2.5\. Go back/ }).click();
+  await expect(forward).toHaveCount(total);
+  await expect(page.getByText(/UTG to act/i)).toBeVisible();
+
+  // Taking the same action steps along the kept line.
+  await page
+    .locator("button", { hasText: /^Raise to 2.5 BB/ })
+    .first()
+    .click();
+  await expect(forward).toHaveCount(total - 1);
+
+  // A dimmed item jumps forward through it: back at the end of the line.
+  await forward.last().click();
+  await expect(forward).toHaveCount(0);
+  await expect(shownItems).toHaveCount(total);
+
+  // Back again, then a different action replaces the rest.
+  await line.getByRole("button", { name: /^HJ Fold\. Go back/ }).click();
+  await expect(forward).toHaveCount(total - 1);
+  await page
+    .locator("button", { hasText: /^Raise to 7.5 BB/ })
+    .first()
+    .click();
+  await expect(forward).toHaveCount(0);
+  await expect(shownItems).toHaveCount(2);
+
+  // Undo removes the last action.
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(shownItems).toHaveCount(1);
+  // The line keeps one height whatever the decision on screen.
+  expect(await height()).toBe(h0);
 });
