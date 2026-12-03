@@ -33,7 +33,10 @@ def load_class_realization(name: str) -> dict:
     """A fit from scripts/fit_realization.py: {"pot_type", "ip": R[169],
     "oop": R[169]}. Classes the fit has no data for take that side's
     range-weighted mean."""
-    fit = json.loads((Path(__file__).parent / name).read_text())
+    path = Path(name)
+    if not path.exists():  # a file in this package
+        path = Path(__file__).parent / name
+    fit = json.loads(path.read_text())
     out = {"pot_type": fit["pot_type"]}
     for side in ("ip", "oop"):
         r = np.array([np.nan if x is None else x for x in fit["R"][side]], dtype=float)

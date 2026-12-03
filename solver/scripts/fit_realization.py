@@ -27,6 +27,7 @@ interrupted run resumes and refitting needs no new solves.
 """
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -116,9 +117,10 @@ def main():
     ap.add_argument("--target", type=float, default=0.5, help="stop at this exploitability, %% pot")
     ap.add_argument("--floor", type=float, default=0.01, help="floor weight on every in-position class")
     ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--preflop", default=str(PREFLOP), help="preflop solution whose ranges to solve (refit iterations)")
     args = ap.parse_args()
 
-    spot = {s["id"]: s for s in json.loads(PREFLOP.read_text())["spots"]}[args.spot]
+    spot = {s["id"]: s for s in json.loads(Path(args.preflop).read_text())["spots"]}[args.spot]
     tree = json.loads(LIBRARY_TREE.read_text())
     solved = sorted(f.stem for f in (FLOPS / args.spot).glob("*.json"))
     if not solved:
@@ -137,7 +139,9 @@ def main():
     ip = np.maximum(np.array(spot["ranges"]["ip"]), args.floor)
     ranges = (to_combos(oop), to_combos(ip))
     # The cache key covers everything that changes a solve's result.
-    key = f"floor{args.floor}_t{args.target}_i{args.iters}"
+    # The ranges are hashed so a refit on a new preflop solution re-solves.
+    rhash = hashlib.sha1(np.concatenate(ranges).astype(np.float32).tobytes()).hexdigest()[:8]
+    key = f"floor{args.floor}_t{args.target}_i{args.iters}_r{rhash}"
     cache = CACHE / args.spot / key
     cache.mkdir(parents=True, exist_ok=True)
 

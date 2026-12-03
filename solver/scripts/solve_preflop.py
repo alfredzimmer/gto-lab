@@ -23,7 +23,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from poker_solver.preflop.classes import NAMES, PRIOR  # noqa: E402
-from poker_solver.preflop.game import Terminal, walk  # noqa: E402
+from poker_solver.preflop.game import PreflopConfig, Terminal, walk  # noqa: E402
 from poker_solver.preflop.solver import PreflopSolver  # noqa: E402
 
 
@@ -41,9 +41,14 @@ def main():
     ap.add_argument("--iters", type=int, default=2000)
     ap.add_argument("--every", type=int, default=250)
     ap.add_argument("--out", default=None)
+    ap.add_argument(
+        "--realization",
+        default=None,
+        help="per-class realization fit from scripts/fit_realization.py (path); default: the constants",
+    )
     args = ap.parse_args()
 
-    s = PreflopSolver()
+    s = PreflopSolver(PreflopConfig(class_realization=args.realization))
     start = time.time()
 
     def report(t, solver):
