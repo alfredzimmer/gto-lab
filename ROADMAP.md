@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last updated 2026-12-02. Measured numbers and how they were produced:
+_Last updated 2026-12-03. Measured numbers and how they were produced:
 [`solver/VERIFICATION.md`](solver/VERIFICATION.md)._
 
 ## Direction
@@ -22,7 +22,7 @@ see git history.
 
 | Area | Status |
 |---|---|
-| Preflop solver | Done. DCFR over 169 classes, ~2 min. Realization factors are placeholders; no overcalls (see Known limits). |
+| Preflop solver | Done. DCFR over 169 classes, ~2 min. Realization factors are placeholders (a per-hand fit is in progress, Next §2); no overcalls (see Known limits). |
 | Postflop solver | Done. numpy reference + Rust port (parity-tested), suit isomorphism, optional 16-bit storage, node locking, per-hand EV/equity, rake, checkpoints. |
 | In-browser solver | Done. Multithreaded WebAssembly; any flop in any pot in ~1–3 min, turns/rivers in seconds. |
 | Flop library | 101 flops for BTN vs BB single-raised pot (the 95-flop representative subset + 6). Other pots solve in the browser. |
@@ -122,6 +122,40 @@ In priority order.
      drops out.
   4. Iterate. New ranges change the postflop results, so refit until the
      factors settle.
+
+  **Status (2026-12-03): pilot done, paused.** The code is on the local
+  branch `feat/class-realization`, not merged yet.
+  - `scripts/fit_realization.py` does step 1. It solves each flop natively
+    with per-hand EVs and equities. Each flop is weighted by the share of
+    all flops nearest to it in texture. BTN's range gets a 0.01 floor weight
+    on every class, so hands BTN folds still get an EV. Results are cached
+    per flop under `solver/runs/realization/`, keyed on the ranges.
+    `--preflop` refits on another preflop solution.
+  - Step 2: `PreflopConfig.class_realization` / `solve_preflop.py
+    --realization <fit>`. Other pot types keep the fit's shape, scaled by
+    their constants.
+  - Pilot: the first 20 flops of the subset's pick order, ~1.7 h (~300 s per
+    flop; all 101 is ~9 h). Fitted factors for BTN in position: 76s 1.76,
+    65s 1.38, 54s 1.51, 97s 1.92, K6o 1.02, A2o 0.76, A9o 0.76, 22 0.87.
+    The range-weighted mean factor is 1.11 for the in-position player and
+    0.83 for the out-of-position player, against the placeholders 1.08 and
+    0.88.
+  - Step 3, preflop re-solved with the pilot fit: BTN opens 49.6%
+    (was 37.3%). It now opens 76s, 65s, 54s, 87s and 97s and folds K6o and
+    A2o, which is the check above.
+  - Still wrong, probably noise from 20 flops plus the floor weights:
+    - UTG opens 76s and 97s but folds 65s, 87s and A5o.
+    - BTN folds 22.
+    - SB opens 32% (was 45%).
+    - BTN's 49.6% is wider than solvers' ~43–45%.
+
+    Hands scored at floor weight face a BB strategy that never had to
+    defend against them, which inflates their factors.
+  - Next:
+    1. Refit the same 20 flops on the new ranges (step 4, ~1.7 h).
+    2. Consider smoothing the factors across similar hands (suitedness,
+       gap, pairs).
+    3. Then the full 101 flops.
 
   Only BTN vs BB single-raised pots have solved flops. Other pots need a
   few native solves each, or borrow the BTN vs BB factors by position.
