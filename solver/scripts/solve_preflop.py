@@ -43,12 +43,13 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument(
         "--realization",
+        nargs="+",
         default=None,
-        help="per-class realization fit from scripts/fit_realization.py (path); default: the constants",
+        help="per-class realization fits from scripts/fit_realization.py (paths; one per opener role); default: the constants",
     )
     args = ap.parse_args()
 
-    s = PreflopSolver(PreflopConfig(class_realization=args.realization))
+    s = PreflopSolver(PreflopConfig(class_realization=tuple(args.realization) if args.realization else None))
     start = time.time()
 
     def report(t, solver):

@@ -178,3 +178,37 @@ def test_class_realization_reduces_to_constants(tmp_path):
     ip, oop = fitted.realization("3bp")
     np.testing.assert_allclose(ip, 1.04)
     np.testing.assert_allclose(oop, 0.94)
+
+
+def test_class_realization_picks_the_fit_for_the_openers_role(tmp_path):
+    """Single-raised pots use the fit made for their opener's role (in or out
+    of position), else the constants; other pot types use the first fit."""
+    import json
+
+    def fit(name, opener_ip, r_ip, r_oop):
+        d = {"pot_type": "srp", "opener_ip": opener_ip, "R": {"ip": [r_ip] * 169, "oop": [r_oop] * 169}, "mean": {"ip": r_ip, "oop": r_oop}}
+        (tmp_path / name).write_text(json.dumps(d))
+        return str(tmp_path / name)
+
+    btn = fit("btn.json", True, 1.2, 0.8)
+    sb = fit("sb.json", False, 1.1, 0.9)
+    legacy = fit("legacy.json", None, 1.3, 0.7)
+    cfg = {**HU_PUSH_FOLD, "stack": 20.0}
+
+    def check(solver, opener_ip, want):
+        ip, oop = solver.realization("srp", opener_ip=opener_ip)
+        np.testing.assert_allclose(np.broadcast_to(ip, (169,)), want[0])
+        np.testing.assert_allclose(np.broadcast_to(oop, (169,)), want[1])
+
+    both = PreflopSolver(PreflopConfig(**cfg, class_realization=(btn, sb)))
+    check(both, True, (1.2, 0.8))
+    check(both, False, (1.1, 0.9))
+    np.testing.assert_allclose(both.realization("3bp")[0], 1.2 * 1.04 / 1.08)
+
+    only_btn = PreflopSolver(PreflopConfig(**cfg, class_realization=btn))
+    check(only_btn, False, (1.08, 0.88))  # no fit for the role: constants
+
+    # A fit for the role beats one without a role, whatever the order.
+    mixed = PreflopSolver(PreflopConfig(**cfg, class_realization=(legacy, sb)))
+    check(mixed, False, (1.1, 0.9))
+    check(mixed, True, (1.3, 0.7))

@@ -51,12 +51,14 @@ class PreflopConfig:
         ("4bp", 1.0, 1.0),
     )
     # Per-class factors fitted from postflop solves
-    # (scripts/fit_realization.py): a file in this package, or an absolute
-    # path. They
-    # replace the single-pot-type factors above by in/out of position role;
-    # pot types other than the fitted one keep the fit's shape, scaled by
-    # the ratio of their constants to the fitted pot type's. None = constants.
-    class_realization: str | None = None
+    # (scripts/fit_realization.py): a path, or several. A fit made by a
+    # recent fit_realization.py records whether the opener was in position
+    # ("opener_ip"); single-raised pots then use the fit whose role matches
+    # (opener in position, e.g. BTN vs BB; or out of position, e.g. SB vs
+    # BB), and the constants when none does. 3-bet and 4-bet pots, and fits
+    # without a role, use the first fit by position, its shape scaled by the
+    # ratio of their constants to the fitted pot type's. None = constants.
+    class_realization: str | tuple[str, ...] | None = None
 
     def blind(self, pos: str) -> float:
         return dict(self.blinds).get(pos, 0.0)

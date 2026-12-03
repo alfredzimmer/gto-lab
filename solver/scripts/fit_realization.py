@@ -18,12 +18,17 @@ the library subset), so the 101 flops stand for all 1,755 flop classes.
 
 Hands the preflop solution folds (e.g. BTN's 76s today) have no EV in a solve
 of the real ranges. The solver scores them with a probe: after solving the
-real ranges, each in-position hand outside the range best-responds to the
-out-of-position player's solved strategy, i.e. what it would win if added to
-the range at a tiny weight. That is the limit of the older approach, a
-floor weight on every class (--floor, still available), which had CFR play
-those hands in the solve: ~1176 in-position combos instead of ~430, about
-twice the time per flop.
+real ranges, each of the opener's hands outside its range best-responds to
+the caller's solved strategy, i.e. what it would win if added to the range
+at a tiny weight. That is the limit of the older approach, a floor weight on
+every class of the opener's (--floor, still available), which had CFR play
+those hands in the solve: ~1176 combos instead of ~430 for BTN, about twice
+the time per flop.
+
+The fit records whether the opener is in position ("opener_ip"); the
+preflop solver applies it to single-raised pots with that role. Spots
+without library flops (e.g. SB-r3_BB-c) solve another spot's flop list
+(--flops-from).
 
 Each flop's root EVs are cached under solver/runs/realization/<spot>/, so an
 interrupted run resumes and refitting needs no new solves.
@@ -73,26 +78,28 @@ def flop_weights(solved: list[str]) -> dict[str, float]:
     return dict(zip(solved, share.tolist()))
 
 
-def solve_root(spot: dict, flop: str, ranges, iters: int, target: float, tree: dict, compress: bool, probe=None) -> dict:
-    """Root per-hand EVs and equities. `probe`: in-position weights whose
-    hands outside the solved range are scored by best response and appended
-    to the in-position lists."""
+def solve_root(spot: dict, flop: str, ranges, iters: int, target: float, tree: dict, compress: bool, probe=None, probe_player: int = 1) -> dict:
+    """Root per-hand EVs and equities. `probe`: weights for `probe_player`
+    whose hands outside the solved range are scored by best response and
+    appended to that player's lists."""
     t0 = time.time()
     res = native.solve(
         flop, ranges, spot["pot"], spot["stack"], iters, tree,
         report_every=25, target_pct_pot=target, node_details=True, compress=compress,
-        probe=None if probe is None else (1, probe),
+        probe=None if probe is None else (probe_player, probe),
     )
     root = res["nodes"][0]
     assert root["path"] == "", root["path"]
     hands, ev, eq = res["hands"], root["ev"], root["equity"]
     if probe is not None:
         pr = res["probe"]
-        played = set(hands[1])
+        q = probe_player
+        played = set(hands[q])
         extra = [i for i, c in enumerate(pr["hands"]) if c not in played]
-        hands = [hands[0], hands[1] + [pr["hands"][i] for i in extra]]
-        ev = [ev[0], ev[1] + [pr["ev"][i] for i in extra]]
-        eq = [eq[0], eq[1] + [pr["equity"][i] for i in extra]]
+        hands, ev, eq = list(hands), list(ev), list(eq)
+        hands[q] = hands[q] + [pr["hands"][i] for i in extra]
+        ev[q] = ev[q] + [pr["ev"][i] for i in extra]
+        eq[q] = eq[q] + [pr["equity"][i] for i in extra]
     return {
         "flop": flop,
         "iterations": res["iterations"],
@@ -132,7 +139,8 @@ def main():
     # 1%% pot moves per-flop factors by ~0.01 (max ~0.03) vs 0.5%%, far below
     # their flop-to-flop spread (sd 0.2-0.6), for ~half the iterations.
     ap.add_argument("--target", type=float, default=1.0, help="stop at this exploitability, %% pot")
-    ap.add_argument("--floor", type=float, default=0.0, help="floor weight on every in-position class, solved in (0: probe instead)")
+    ap.add_argument("--floor", type=float, default=0.0, help="floor weight on every class of the opener's, solved in (0: probe instead)")
+    ap.add_argument("--flops-from", default=None, help="spot whose library flops to solve (default: --spot's own, else BTN-r2.5_BB-c)")
     # 16-bit storage: the floored tree needs ~14 GB in f32 and pages on a
     # 24 GB machine; 16-bit halves that and runs rainbow flops ~2x faster.
     ap.add_argument("--f32", action="store_true", help="f32 regrets and strategy sums instead of 16-bit")
@@ -142,9 +150,15 @@ def main():
 
     spot = {s["id"]: s for s in json.loads(Path(args.preflop).read_text())["spots"]}[args.spot]
     tree = json.loads(LIBRARY_TREE.read_text())
-    solved = sorted(f.stem for f in (FLOPS / args.spot).glob("*.json"))
+    flops_from = args.flops_from or (args.spot if (FLOPS / args.spot).is_dir() else "BTN-r2.5_BB-c")
+    solved = sorted(f.stem for f in (FLOPS / flops_from).glob("*.json"))
     if not solved:
-        sys.exit(f"no library flops for {args.spot}")
+        sys.exit(f"no library flops for {flops_from}")
+    # The opener is the raiser in the spot id ("SB-r3_BB-c": SB).
+    opener = args.spot.split("-r")[0]
+    if opener not in (spot["oop"], spot["ip"]):
+        sys.exit(f"can't tell the opener of {args.spot}")
+    po = 1 if opener == spot["ip"] else 0
     order = solved
     if args.limit:
         # The subset's pick order spreads its first picks across textures
@@ -155,16 +169,16 @@ def main():
     # Every flop class counts toward its nearest flop in `order`.
     weights = flop_weights(order)
 
-    oop = np.array(spot["ranges"]["oop"])
-    ip = np.maximum(np.array(spot["ranges"]["ip"]), args.floor)
-    ranges = (to_combos(oop), to_combos(ip))
+    w = [np.array(spot["ranges"]["oop"]), np.array(spot["ranges"]["ip"])]
+    w[po] = np.maximum(w[po], args.floor)
+    ranges = (to_combos(w[0]), to_combos(w[1]))
     # Without a floor, every class gets a root EV from the probe.
     probe = None if args.floor > 0 else to_combos(np.ones(169))
     # The cache key covers everything that changes a solve's result.
     # The ranges are hashed so a refit on a new preflop solution re-solves.
     rhash = hashlib.sha1(np.concatenate(ranges).astype(np.float32).tobytes()).hexdigest()[:8]
     method = f"floor{args.floor}" if args.floor > 0 else "probe"
-    key = f"{method}_t{args.target}_i{args.iters}_r{rhash}" + ("" if args.f32 else "_c16")
+    key = f"{method}_t{args.target}_i{args.iters}_r{rhash}" + ("" if args.f32 else "_c16") + ("" if po == 1 else "_oop")
     cache = CACHE / args.spot / key
     cache.mkdir(parents=True, exist_ok=True)
 
@@ -175,17 +189,19 @@ def main():
             solves.append(json.loads(path.read_text()))
             continue
         print(f"[{i + 1}/{len(order)}] {flop} (stands for {100 * weights[flop]:.1f}% of flops)", flush=True)
-        s = solve_root(spot, flop, ranges, args.iters, args.target, tree, compress=not args.f32, probe=probe)
+        s = solve_root(spot, flop, ranges, args.iters, args.target, tree, compress=not args.f32, probe=probe, probe_player=po)
         path.write_text(json.dumps(s, separators=(",", ":")))
         print(f"  {s['iterations']} it, {s['pct_pot']:.2f}% pot, {s['seconds']} s", flush=True)
         solves.append(s)
 
     R, eq = fit(spot, solves, weights)
-    pre_w = [oop, np.array(spot["ranges"]["ip"])]
+    pre_w = [np.array(spot["ranges"]["oop"]), np.array(spot["ranges"]["ip"])]
     names = [spot["oop"], spot["ip"]]
     out = {
         "spot": args.spot,
         "pot_type": spot["pot_type"],
+        "opener_ip": po == 1,
+        "flops_from": flops_from,
         "positions": {"oop": spot["oop"], "ip": spot["ip"]},
         "flops": len(solves),
         "floor": args.floor,
