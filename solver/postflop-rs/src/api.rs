@@ -44,6 +44,22 @@ pub struct Spec {
     /// None = uncapped.
     #[serde(default)]
     pub rake_cap: Option<f64>,
+    /// Also output, at the root, each hand of `probe.range` for
+    /// `probe.player` best-responding to the opponent's solved strategy.
+    /// Doesn't change the solve; costs one best-response pass at the end.
+    #[serde(default)]
+    pub probe: Option<ProbeSpec>,
+}
+
+/// Hands to score without solving them in: e.g. hands a player folds
+/// preflop, to see what they'd win if added to the range at a tiny weight
+/// (the opponent never adapts to them). `range` must be symmetric under the
+/// same suit swaps as the solved ranges (any range built from hand classes).
+#[derive(Deserialize)]
+pub struct ProbeSpec {
+    pub player: usize,
+    #[serde(deserialize_with = "range_input")]
+    pub range: Vec<f64>,
 }
 
 /// Fix one player's strategy at one node. `strategy[action][combo]` over
@@ -214,6 +230,17 @@ pub struct TreeStats {
     pub storage_bytes: u64,
 }
 
+/// Root-node probe results: `ev` (bb, same convention as node EVs) and
+/// `equity` vs the opponent's root range, per hand in `hands` (combo
+/// indices). null where a hand can't be there.
+#[derive(Serialize)]
+struct ProbeOut {
+    player: usize,
+    hands: Vec<u16>,
+    ev: Vec<f32>,
+    equity: Vec<f32>,
+}
+
 #[derive(Serialize)]
 struct Output<'a> {
     iterations: u32,
@@ -224,6 +251,8 @@ struct Output<'a> {
     hands: [Vec<u16>; 2],
     nodes: Vec<NodeOut>,
     tree: TreeStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<ProbeOut>,
 }
 
 fn count(node: &Node, s: &mut TreeStats, hands: [usize; 2], bytes_per_cell: usize) {
@@ -372,6 +401,8 @@ pub struct Session {
     pub trace: Vec<Report>,
     br: [f64; 2],
     done: bool,
+    /// `spec.probe`'s player and its evaluator (hands and showdowns only).
+    pub probe: Option<(usize, Solver)>,
 }
 
 impl Session {
@@ -403,8 +434,27 @@ impl Session {
         let mut stats = TreeStats::default();
         let hands = [solver.hands[0].len(), solver.hands[1].len()];
         count(&solver.root, &mut stats, hands, if spec.compress { 2 } else { 4 });
+        let probe = match &spec.probe {
+            None => None,
+            Some(pr) => {
+                if pr.player > 1 || pr.range.len() != 1326 {
+                    return Err("probe needs a player (0 or 1) and 1326 weights".into());
+                }
+                if !spec.locks.is_empty() {
+                    return Err("probe can't be combined with locks".into());
+                }
+                let mut ranges = [&spec.oop[..], &spec.ip[..]];
+                ranges[pr.player] = &pr.range;
+                // Same spec, same tree and swaps: the showdown indices match.
+                let (root, swaps) = build_root(&spec, &board);
+                let mut ev = Solver::evaluator(&board, ranges, spec.pot, root, &swaps)
+                    .map_err(|e| format!("probe: {e}"))?;
+                ev.set_rake(spec.rake_rate, cap);
+                Some((pr.player, ev))
+            }
+        };
         let fingerprint = fingerprint(&spec, &board);
-        Ok(Session { spec, fingerprint, solver, stats, trace: Vec::new(), br: [0.0; 2], done: false })
+        Ok(Session { spec, fingerprint, solver, stats, trace: Vec::new(), br: [0.0; 2], done: false, probe })
     }
 
     /// Write the solver state (iteration count, regrets, strategy sums)
@@ -553,8 +603,18 @@ impl Session {
             hands: [self.solver.hands[0].combo.clone(), self.solver.hands[1].combo.clone()],
             nodes,
             tree: self.stats,
+            probe: None,
         };
         serde_json::to_string(&out).expect("serialize output")
+    }
+
+    /// `spec.probe` at the root (None without one).
+    fn probe_out(&self, board: &[u8]) -> Option<ProbeOut> {
+        let (p, ev_solver) = self.probe.as_ref()?;
+        let ev = ev_solver.probe_evs(&self.solver, *p).expect("checked against this spec in new");
+        let reach = [0, 1].map(|q| if q == *p { ev_solver.hands[q].w.clone() } else { self.solver.hands[q].w.clone() });
+        let equity = hand_equity(ev_solver, board, &reach)[*p].clone();
+        Some(ProbeOut { player: *p, hands: ev_solver.hands[*p].combo.clone(), ev, equity })
     }
 
     /// The solution as JSON (same schema the CLI writes).
@@ -572,6 +632,7 @@ impl Session {
             hands: [self.solver.hands[0].combo.clone(), self.solver.hands[1].combo.clone()],
             nodes,
             tree: self.stats,
+            probe: self.probe_out(&board),
         };
         serde_json::to_string(&out).expect("serialize output")
     }

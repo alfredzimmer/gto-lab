@@ -69,6 +69,8 @@ struct Entry {
 /// with a sentinel at each end (s = 0 first, s = u32::MAX last; real
 /// strengths are stored +1) so the sweeps need no bounds tests.
 struct Showdown {
+    /// Board mask (to check two solvers index showdowns alike).
+    key: u64,
     sorted: [Vec<Entry>; 2],
 }
 
@@ -111,6 +113,9 @@ pub struct Solver {
     /// index -> index of the swapped hand.
     hand_perm: Vec<[Vec<u32>; 2]>,
     compress: bool,
+    /// Allocate regrets and strategy sums (false for a probe evaluator,
+    /// which only reads another solver's tree).
+    storage: bool,
     /// Rake: fraction of the final pot, capped (bb). 0 = none.
     rake_rate: f64,
     rake_cap: f64,
@@ -162,7 +167,21 @@ impl Solver {
     /// `swaps`: suit swaps with their combo permutations, from
     /// `iso::range_swaps` (the same list, in the same order, the tree was
     /// built with).
-    pub fn new(board: &[u8], ranges: [&[f64]; 2], pot: f64, mut root: Node, swaps: &[([u8; 2], Vec<u16>)], compress: bool) -> Result<Solver, String> {
+    pub fn new(board: &[u8], ranges: [&[f64]; 2], pot: f64, root: Node, swaps: &[([u8; 2], Vec<u16>)], compress: bool) -> Result<Solver, String> {
+        Self::build(board, ranges, pot, root, swaps, compress, true)
+    }
+
+    /// A solver that holds no tree or storage, only hands and showdown
+    /// tables, for evaluating `ranges` on a tree another solver built from
+    /// the same spec (see `probe_evs`). `root` is that spec's tree, built
+    /// afresh: it fixes the showdown indices and is then dropped.
+    pub fn evaluator(board: &[u8], ranges: [&[f64]; 2], pot: f64, root: Node, swaps: &[([u8; 2], Vec<u16>)]) -> Result<Solver, String> {
+        let mut s = Self::build(board, ranges, pot, root, swaps, false, false)?;
+        s.root = Node::Chance { board_len: 0, children: vec![], iso: vec![] };
+        Ok(s)
+    }
+
+    fn build(board: &[u8], ranges: [&[f64]; 2], pot: f64, mut root: Node, swaps: &[([u8; 2], Vec<u16>)], compress: bool, storage: bool) -> Result<Solver, String> {
         let hands = [Hands::new(ranges[0], board), Hands::new(ranges[1], board)];
         // combo -> hand index, per player (-1 = not in range)
         let pos: [Vec<i32>; 2] = [0, 1].map(|p| {
@@ -182,7 +201,7 @@ impl Solver {
             }
             hand_perm.push(perm.map(|v| v.into_iter().map(|j| j as u32).collect()));
         }
-        let mut s = Solver { pot, hands, same, showdowns: Vec::new(), root: Node::Chance { board_len: 0, children: vec![], iso: vec![] }, iterations: 0, norm: 0.0, hand_perm, compress, rake_rate: 0.0, rake_cap: 0.0 };
+        let mut s = Solver { pot, hands, same, showdowns: Vec::new(), root: Node::Chance { board_len: 0, children: vec![], iso: vec![] }, iterations: 0, norm: 0.0, hand_perm, compress, storage, rake_rate: 0.0, rake_cap: 0.0 };
         if s.hands[0].len() == 0 || s.hands[1].len() == 0 {
             return Err("ranges are empty after removing board cards".into());
         }
@@ -220,9 +239,11 @@ impl Solver {
                 }
             }
             Node::Decision { player, actions, children, regret, strat, .. } => {
-                let n = actions.len() * self.hands[*player].len();
-                *regret = Store::zeros(n, self.compress, true);
-                *strat = Store::zeros(n, self.compress, false);
+                if self.storage {
+                    let n = actions.len() * self.hands[*player].len();
+                    *regret = Store::zeros(n, self.compress, true);
+                    *strat = Store::zeros(n, self.compress, false);
+                }
                 for c in children.iter_mut() {
                     self.init(c, index);
                 }
@@ -246,7 +267,7 @@ impl Solver {
             v.push(Entry { s: u32::MAX, i: 0, c1: 0, c2: 0 });
             v
         });
-        Showdown { sorted }
+        Showdown { key, sorted }
     }
 
     // ---------- terminals ----------
@@ -524,7 +545,9 @@ impl Solver {
                 let a = *player;
                 let na = actions.len();
                 let h = self.hands[a].len();
-                let mut sigma = Self::average_strategy(&strat.read(), na, h);
+                // A best response at its own unlocked node never reads the
+                // strategy (a probe evaluator has none stored there).
+                let mut sigma = if a == p && br && lock.is_none() { Vec::new() } else { Self::average_strategy(&strat.read(), na, h) };
                 if let Some(l) = lock {
                     l.apply(&mut sigma, h);
                 }
@@ -571,15 +594,42 @@ impl Solver {
     /// `ev()` (relative to owning half the starting pot). NaN when no
     /// opponent hand can be there, or the hand itself never gets there.
     pub fn hand_evs(&self, node: &Node, reach: [&[f32]; 2]) -> [Vec<f32>; 2] {
-        [0, 1].map(|p| {
-            let v = self.value(node, p, reach, false);
-            let w = self.compat_sum(p, reach[1 - p]);
-            v.iter()
-                .zip(&w)
-                .zip(reach[p])
-                .map(|((&x, &c), &own)| if c > 0.0 && own > 0.0 { (x as f64 / c) as f32 } else { f32::NAN })
-                .collect()
-        })
+        [0, 1].map(|p| self.per_hand(node, p, reach, false))
+    }
+
+    /// Value per hand (`br`: best-response value) divided by the compatible
+    /// opponent reach; NaN where the hand or every opponent hand is absent.
+    fn per_hand(&self, node: &Node, p: usize, reach: [&[f32]; 2], br: bool) -> Vec<f32> {
+        let v = self.value(node, p, reach, br);
+        let w = self.compat_sum(p, reach[1 - p]);
+        v.iter()
+            .zip(&w)
+            .zip(reach[p])
+            .map(|((&x, &c), &own)| if c > 0.0 && own > 0.0 { (x as f64 / c) as f32 } else { f32::NAN })
+            .collect()
+    }
+
+    /// Run by an `evaluator` (self) on `solved`'s tree: each of player p's
+    /// hands in the evaluator's range, best-responding from the root to the
+    /// opponent's average strategy in `solved` (which never adapts to it).
+    /// EV per hand, same convention as `hand_evs`. The opponent's hands must
+    /// match `solved`'s, and both must have built the same tree; the
+    /// evaluator's own range is free, so it can hold hands `solved` never
+    /// played (a hand's EV if added to the range at a tiny weight).
+    pub fn probe_evs(&self, solved: &Solver, p: usize) -> Result<Vec<f32>, String> {
+        let o = 1 - p;
+        if self.hands[o].combo != solved.hands[o].combo || self.hands[o].w != solved.hands[o].w {
+            return Err("probe: the opponent's range differs from the solved one".into());
+        }
+        if self.showdowns.len() != solved.showdowns.len() || self.showdowns.iter().zip(&solved.showdowns).any(|(a, b)| a.key != b.key) {
+            return Err("probe: the evaluator's tree differs from the solved one".into());
+        }
+        if self.hand_perm.len() != solved.hand_perm.len() {
+            return Err("probe: the evaluator's suit swaps differ from the solved one's".into());
+        }
+        let mut reach = [&self.hands[0].w[..], &self.hands[1].w[..]];
+        reach[o] = &solved.hands[o].w;
+        Ok(self.per_hand(&solved.root, p, reach, true))
     }
 
     fn expected(&self, p: usize, br: bool) -> f64 {
@@ -747,6 +797,62 @@ mod tests {
             assert!(other.load_checkpoint(&ck).is_err());
             assert!(b.load_checkpoint(&ck[..ck.len() - 1]).is_err());
         }
+    }
+
+    /// A probe's EV for hands the solver played equals the solver's own
+    /// best-response value for them (other probe hands don't matter: a
+    /// best response is per hand); hands it never played get finite EVs.
+    #[test]
+    fn probe_matches_best_response_and_scores_new_hands() {
+        let cards = crate::cards::combos();
+        // Ranges built from ranks only, so the suit swaps on this board apply.
+        let high = |c: usize| (cards[c].0 % 13).max(cards[c].1 % 13) >= 8;
+        let ip: Vec<f64> = (0..1326).map(|c| if high(c) { 1.0 } else { 0.0 }).collect();
+        let oop = vec![1.0; 1326];
+        let all = format!(r#","probe":{{"player":1,"range":{:?}}}"#, vec![0.01f64; 1326]);
+        for board in ["Kh9h5c2c", "Kh9d5c2sJh"] {
+            let mut s = session(board, &oop, &ip, &all);
+            s.step(40);
+            let (_, ev_solver) = s.probe.as_ref().unwrap();
+            let probe = ev_solver.probe_evs(&s.solver, 1).unwrap();
+            let w = [&s.solver.hands[0].w[..], &s.solver.hands[1].w[..]];
+            let br = s.solver.per_hand(&s.solver.root, 1, w, true);
+            let at: HashMap<u16, f32> = ev_solver.hands[1].combo.iter().copied().zip(probe.iter().copied()).collect();
+            for (c, b) in s.solver.hands[1].combo.iter().zip(&br) {
+                let g = at[c];
+                assert!((g - b).abs() < 1e-4 * (1.0 + b.abs()), "{board} combo {c}: probe {g} vs br {b}");
+            }
+            assert!(ev_solver.hands[1].len() > s.solver.hands[1].len());
+            assert!(probe.iter().all(|x| x.is_finite()), "{board}: every probe hand can be there");
+            let o: serde_json::Value = serde_json::from_str(&s.output_json(0.0)).unwrap();
+            assert_eq!(o["probe"]["hands"].as_array().unwrap().len(), ev_solver.hands[1].len());
+            assert!(o["probe"]["equity"].as_array().unwrap().iter().all(|e| e.as_f64().is_some_and(|e| (0.0..=1.0).contains(&e))));
+        }
+    }
+
+    #[test]
+    fn probe_rejects_what_it_cant_evaluate() {
+        let w = vec![1.0; 1326];
+        let spec = |extra: &str| {
+            format!(
+                r#"{{"board":"Kh9h5c2c","pot":10,"stack":45,"oop":{w:?},"ip":{w:?},
+                "bet_tree":{{"streets":{{"flop":{{"bets":[0.5],"raises":[]}},"turn":{{"bets":[0.5],"raises":[]}},
+                "river":{{"bets":[0.5],"raises":[]}}}},"max_raises":1}},"iterations":10{extra}}}"#
+            )
+        };
+        // Not symmetric under the board's d<->s swap: drops 2d3d (combo
+        // 585) but keeps 2s3s.
+        let mut lop = vec![1.0; 1326];
+        lop[585] = 0.0;
+        let bad = [
+            format!(r#","probe":{{"player":1,"range":{lop:?}}}"#),
+            format!(r#","probe":{{"player":2,"range":{w:?}}}"#),
+            format!(r#","probe":{{"player":1,"range":"AA"}},"locks":[{{"path":"","strategy":[{w:?},{:?}]}}]"#, vec![0.0; 1326]),
+        ];
+        for extra in bad {
+            assert!(Session::new(&spec(&extra)).is_err(), "{extra:.60}");
+        }
+        assert!(Session::new(&spec(r#","probe":{"player":0,"range":"22+, A2s+"}"#)).is_ok());
     }
 
     #[test]

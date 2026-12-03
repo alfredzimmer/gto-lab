@@ -52,6 +52,7 @@ def solve(
     rake_cap: float | None = None,
     save_state: str | Path | None = None,
     resume_state: str | Path | None = None,
+    probe: tuple[int, np.ndarray | str] | None = None,
 ) -> dict:
     """Solve a spot natively. Returns the parsed output JSON: exploitability
     trace, EVs, hand lists and starting-street strategies.
@@ -67,7 +68,12 @@ def solve(
     (cap None = uncapped).
     `save_state` writes a checkpoint (regrets and strategy sums) when the
     run ends; `resume_state` continues from one of the same game, counting
-    iterations on from where it stopped."""
+    iterations on from where it stopped.
+    `probe` = (player, range): also score each hand of `range` for that
+    player at the root, best-responding to the opponent's solved strategy
+    (output["probe"]: player, hands, ev, equity). Hands outside the solved
+    range get what they'd win if added at a tiny weight; costs one
+    best-response pass, and the solve itself is unchanged."""
     if not available():
         raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
     _check_fresh()
@@ -90,6 +96,9 @@ def solve(
         "rake_rate": rake_rate,
         "rake_cap": rake_cap,
     }
+    if probe is not None:
+        player, rng = probe
+        spec["probe"] = {"player": player, "range": rng if isinstance(rng, str) else [float(x) for x in rng]}
     with tempfile.TemporaryDirectory() as d:
         spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"
         spec_path.write_text(json.dumps(spec))
