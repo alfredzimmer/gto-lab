@@ -134,8 +134,12 @@ In priority order.
     `solver/runs/realization/`, keyed on the ranges and settings.
     `--preflop` refits on another preflop solution.
   - Step 2: `PreflopConfig.class_realization` / `solve_preflop.py
-    --realization <fit>`. Other pot types keep the fit's shape, scaled by
-    their constants.
+    --realization <fit> [<fit> ...]`. Each fit records whether the opener
+    was in position; a single-raised pot uses the fit for its opener's role
+    (BTN vs BB for openers in position, SB vs BB for openers out of
+    position) and the constants when there is none. 3-bet and 4-bet pots
+    keep the first fit's shape, scaled by their constants. SB vs BB has no
+    library flops, so its fit solves BTN's (`--flops-from`).
   - Speed: 16-bit storage (the floored f32 tree needed ~14 GB and paged on
     a 24 GB machine), a 1% pot target (factors move by ~0.01 vs 0.5%, far
     below their 0.2–0.6 flop-to-flop spread) and the probe take a rainbow
@@ -151,6 +155,8 @@ In priority order.
     | 20 flops on the pilot's ranges | 13.8 | 18.3 | 26.9 | 56.9 | 29.0 |
     | 101 flops on those ranges | 15.9 | 19.9 | 28.7 | 52.1 | 29.0 |
     | 50/50 blend of the last two fits | 16.0 | 20.0 | 27.3 | 52.0 | 28.7 |
+    | 101-flop fit, picked by opener role | 16.6 | 20.0 | 28.7 | 52.1 | 36.1 |
+    | + SB vs BB fit (20 flops) | 17.2 | 20.3 | 28.7 | 52.1 | 42.1 |
 
     With 101 flops, BTN opens 76s, 65s, 54s, 87s, 97s and 22 and folds K6o
     (the check above); A2o flips between iterations. UTG and HJ no longer
@@ -162,12 +168,15 @@ In priority order.
       isn't oscillation. BB realizes poorly against BTN's wider range (its
       factors fell ~0.09 at fixed weights between iterations), so it
       defends less and BTN steals more.
-    - SB opens 29% (was 45%). Every single-raised pot borrows the BTN vs
-      BB shape by position, so the SB opener gets BB's out-of-position
-      caller factors: the wrong role and range.
+    - SB opened 29% while every single-raised pot borrowed the BTN vs BB
+      shape by position: the SB opener got BB's out-of-position caller
+      factors. Fixed by picking fits by role; with a native SB vs BB fit
+      SB opens 42.1%. That fit: SB mean 1.02 (76s 1.66, A2o 0.64, 22
+      0.76), BB in position only 0.96 (A2o 0.47, 22 0.50) against the
+      placeholder 1.08.
   - Next:
-    1. Fit SB vs BB natively (reuse BTN's flop list), or keep the
-       constants for spots whose roles don't match the fit.
+    1. Refit SB vs BB on all 101 flops and iterate both fits on the new
+       ranges.
     2. Check BB's low factors against a solver's BB defense.
     3. Consider smoothing the factors across similar hands (suitedness,
        gap, pairs).
