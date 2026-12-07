@@ -123,7 +123,8 @@ In priority order.
   4. Iterate. New ranges change the postflop results, so refit until the
      factors settle.
 
-  **Status (2026-12-04): full 101-flop fit done; BTN settles near 52%.**
+  **Status (2026-12-07): BTN near 42% once the caller's folded hands get
+  real factors; a 101-flop refit of both roles is running.**
   The code is on the branch `feat/class-realization`, not merged yet.
   - `scripts/fit_realization.py` does step 1. It solves each flop natively
     with per-hand EVs and equities. Each flop is weighted by the share of
@@ -157,17 +158,37 @@ In priority order.
     | 50/50 blend of the last two fits | 16.0 | 20.0 | 27.3 | 52.0 | 28.7 |
     | 101-flop fit, picked by opener role | 16.6 | 20.0 | 28.7 | 52.1 | 36.1 |
     | + SB vs BB fit (20 flops) | 17.2 | 20.3 | 28.7 | 52.1 | 42.1 |
+    | Same fits, smoothed only | – | – | – | 55.0 | 41.7 |
+    | Same fits, BB's gaps filled only | – | – | – | 38.6 | 49.4 |
+    | Same fits, smoothed and filled | 16.3 | 20.4 | 26.1 | 41.8 | 50.1 |
 
     With 101 flops, BTN opens 76s, 65s, 54s, 87s, 97s and 22 and folds K6o
     (the check above); A2o flips between iterations. UTG and HJ no longer
     open small suited connectors. BTN's factors: suited connectors
     1.35–1.40, K6o 0.98, A2o 0.90, 22 1.03; range-weighted mean 1.17.
     BB's mean is 0.78 (offsuit aces 0.53–0.71, 22 0.64).
-  - Still wrong:
-    - BTN at ~52% is wider than solvers' ~43–45%. The blend agrees, so it
-      isn't oscillation. BB realizes poorly against BTN's wider range (its
-      factors fell ~0.09 at fixed weights between iterations), so it
-      defends less and BTN steals more.
+  - Why BTN was at ~52% (2026-12-07): BB defended enough (71% vs BTN,
+    solvers ~60–65%), so the cause wasn't BB's low factors. Classes BB
+    folds or only 3-bets had no factor and the preflop solver filled them
+    with BB's mean, 0.78. That overrates weak offsuit hands, whose measured
+    neighbours sit at 0.55–0.65, and 3-bet pots reuse the fit's shape, so
+    the gaps reach those pots too. Filling the gaps from a hand-shape model
+    alone takes BTN to 38.6% and BB's defense to 61%; with smoothing too,
+    BTN opens 41.8% and BB folds 38%, calls 46% and 3-bets 15% — close to
+    solver outputs.
+    - Smoothing (`poker_solver/preflop/smoothing.py`, on by default): each
+      class's standard error comes from its spread across flops; a
+      weighted regression on hand shape (pair rank, suitedness, high and
+      low rank, gap) predicts it, and the class is shrunk toward the
+      prediction by its own noise. BTN's 22/33/44 go from 1.03/1.34/1.32
+      to 1.08/1.14/1.19; AA (se 0.02) keeps 1.62. Classes with no data
+      take the prediction, clipped to the measured range. The raw factors
+      and standard errors stay in the fit as `R_raw` and `se`.
+    - Model-filled gaps are still extrapolation, so the fit now measures
+      them: the native solver takes a probe per player (`probes`), and
+      `fit_realization.py` probes the caller's folded hands as well as the
+      opener's (`--opener-probe-only` for the old behaviour). It runs about
+      a third slower per flop.
     - SB opened 29% while every single-raised pot borrowed the BTN vs BB
       shape by position: the SB opener got BB's out-of-position caller
       factors. Fixed by picking fits by role; with a native SB vs BB fit
@@ -175,11 +196,11 @@ In priority order.
       0.76), BB in position only 0.96 (A2o 0.47, 22 0.50) against the
       placeholder 1.08.
   - Next:
-    1. Refit SB vs BB on all 101 flops and iterate both fits on the new
-       ranges.
-    2. Check BB's low factors against a solver's BB defense.
-    3. Consider smoothing the factors across similar hands (suitedness,
-       gap, pairs).
+    1. Running (`solver/runs/realization/iter4/`): both roles on all 101
+       flops with both players probed, on the ranges of the last row
+       above, then a preflop re-solve. About 12–13 h.
+    2. Iterate until the open % per position settles, then export the
+       preflop solution to the site (`export_preflop_web.py`).
 
   Only BTN vs BB single-raised pots have solved flops. Other pots need a
   few native solves each, or borrow the BTN vs BB factors by position.
