@@ -245,9 +245,11 @@ u_i = chips_i + w_i · 1[i wins the pot] + b_i(hand) · 1[i wins]
 - **Cold-calling is nearly absent preflop.** Without overcalls, and with the
   flat caller folded whenever the opener calls a squeeze, flatting is too
   costly. CO/HJ/BTN cold-calls of HJ/CO opens and HJ/CO cold-calls of UTG
-  come out at 0 combos, and SB flats the button with ~5. Those 18 pots'
-  flops use labelled typical ranges (`src/lib/gto/practical.ts`). BTN still
-  flats UTG with 4.4%.
+  come out at 0 combos, and SB flats the button with ~5. Where cold-calls
+  do survive they're leftovers: BTN flats UTG with 58 combos of A9s, KJs,
+  ATo, KQo and 22–66, so UTG bets its whole range on JJT. Every
+  cold-caller's flop (not the big blind's) therefore uses a labelled
+  typical range (`src/lib/gto/practical.ts`).
 - **Placeholder realization factors**; folded players' blockers are ignored;
   no limps or cold 4-bets. With 3+ players CFR has no Nash guarantee, so
   NashConv is the convergence measure.
