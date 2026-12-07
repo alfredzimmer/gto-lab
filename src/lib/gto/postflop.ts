@@ -389,3 +389,60 @@ export function postflopGrid(
 }
 
 export { fmt };
+
+export interface RangeStats {
+  /** weighted combos in the range here */
+  combos: number;
+  /** expected share of the current pot in bb (browser-solved streets) */
+  ev?: number;
+  /** average equity vs the opponent's range here, 0..1 (same) */
+  equity?: number;
+  /** equity realization: ev / (equity x pot) (same) */
+  eqr?: number;
+}
+
+/**
+ * Each player's range summary at a point of the line, as solvers show it:
+ * combos, EV as the expected share of the current pot, equity, and equity
+ * realization. EV and equity need the node's per-hand details, which only
+ * browser-solved streets have; `node` is the decision node there (null at
+ * the end of a street).
+ */
+export function rangeStats(
+  s: IndexedSolution,
+  tokens: string[],
+  node: PostflopNode | null,
+  reach: [number[], number[]],
+): [RangeStats, RangeStats] {
+  const c = streetContrib(s, tokens);
+  const pot = s.sol.spot.pot + c[0] + c[1];
+  return ([0, 1] as const).map((p) => {
+    let combos = 0;
+    let w = 0;
+    let ev = 0;
+    let eq = 0;
+    const evs = node?.ev?.[p];
+    const eqs = node?.equity?.[p];
+    reach[p].forEach((r, i) => {
+      if (r <= 0) return;
+      combos += r;
+      const v = evs?.[i];
+      const e = eqs?.[i];
+      if (v == null || e == null) return;
+      w += r;
+      ev += r * v;
+      eq += r * e;
+    });
+    if (w <= 0) return { combos };
+    // The solver's EVs are relative to owning half the street's starting
+    // pot plus what you've put in this street (see postflopGrid).
+    const share = ev / w + s.sol.spot.pot / 2 + c[p];
+    const equity = eq / w;
+    return {
+      combos,
+      ev: share,
+      equity,
+      eqr: equity > 0 ? share / (equity * pot) : undefined,
+    };
+  }) as [RangeStats, RangeStats];
+}

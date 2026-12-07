@@ -6,6 +6,7 @@ import {
   displayCombo,
   indexSolution,
   postflopGrid,
+  rangeStats,
   reachAlong,
   stateAt,
   streetContrib,
@@ -184,5 +185,35 @@ describe("bet tree description", () => {
     ).toBe(
       "flop 33% / 75% (raise 3×), turn 66% (no raises), river 75% (raise all-in)",
     );
+  });
+
+  test("range stats: combos always, EV / equity / EQR with node details", () => {
+    const tokens = ["x", "b1.82"];
+    const reach = reachAlong(s, tokens);
+    const plain = rangeStats(s, tokens, sol.nodes[2], reach);
+    expect(plain[0]).toEqual({ combos: 1 });
+    expect(plain[1]).toEqual({ combos: 1 });
+    // Pot here: 5.5 + 0 + 1.82. BB holds AA (reach .5) and 43s (.5).
+    const node = {
+      ...sol.nodes[2],
+      ev: [
+        [2, 0],
+        [-1, null],
+      ],
+      equity: [
+        [0.9, 0.3],
+        [0.4, null],
+      ],
+    };
+    const [bb, btn] = rangeStats(s, tokens, node, reach);
+    const pot = 5.5 + 1.82;
+    // BB: mean EV 1 + half the starting pot (2.75) + 0 put in this street.
+    expect(bb.combos).toBeCloseTo(1);
+    expect(bb.ev).toBeCloseTo(3.75);
+    expect(bb.equity).toBeCloseTo(0.6);
+    expect(bb.eqr).toBeCloseTo(3.75 / (0.6 * pot));
+    // BTN bet QsKs (reach 1) and checked 5d6d (reach 0, no details).
+    expect(btn.ev).toBeCloseTo(-1 + 2.75 + 1.82);
+    expect(btn.equity).toBeCloseTo(0.4);
   });
 });

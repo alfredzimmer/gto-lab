@@ -44,6 +44,7 @@ import {
   postflopGrid,
   reachAlong as postReach,
   stateAt as postState,
+  rangeStats,
   streetContrib,
 } from "@/lib/gto/postflop";
 import {
@@ -565,6 +566,13 @@ export default function StudyApp() {
               streetContrib(cur.sol, cur.tokens)[sNode.player],
           )
         : null,
+    [cur, sNode, sReach],
+  );
+  // Range stats beside the equity chart (EV and EQR on browser-solved
+  // streets only).
+  const sStats = useMemo(
+    () =>
+      cur && sReach ? rangeStats(cur.sol, cur.tokens, sNode, sReach) : null,
     [cur, sNode, sReach],
   );
   const sInfo = useMemo(
@@ -1307,6 +1315,8 @@ export default function StudyApp() {
                       name: posNames[p],
                       color: EQ_COLORS[p],
                       curve,
+                      stats: sStats?.[p],
+                      role: p === 0 ? "OOP" : "IP",
                     })),
                   }
                 : { error: equity.error }
