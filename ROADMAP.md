@@ -197,8 +197,8 @@ In priority order.
       placeholder 1.08.
   - Next:
     1. Running (`solver/runs/realization/iter4/`): both roles on all 101
-       flops with both players probed, on the ranges of the last row
-       above, then a preflop re-solve. About 12–13 h.
+       flops with both players probed, on the ranges of the "+ SB vs BB"
+       row above, then a preflop re-solve. About 12–13 h.
     2. Iterate until the open % per position settles, then export the
        preflop solution to the site (`export_preflop_web.py`).
 
