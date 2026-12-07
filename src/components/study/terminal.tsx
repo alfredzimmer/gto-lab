@@ -961,13 +961,14 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
 /**
  * EV, equity, EQR and combos per player, as solvers show them beside the
  * equity chart. EV and EQR need per-hand EVs, which library flops don't
- * store: those show a dash.
+ * store, and a street that has ended has no decision node: those show a
+ * dash.
  */
 function RangeStatsTable({ series }: { series: EquitySeries[] }) {
   const dash = (
     <span
       className="text-ink-3"
-      title="Library flops store strategies only; EVs come with browser-solved streets."
+      title="EVs need per-hand details: browser-solved streets have them at each decision. Library flops store strategies only."
     >
       —
     </span>
