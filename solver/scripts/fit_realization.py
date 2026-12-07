@@ -23,12 +23,18 @@ the caller's solved strategy, i.e. what it would win if added to the range
 at a tiny weight. That is the limit of the older approach, a floor weight on
 every class of the opener's (--floor, still available), which had CFR play
 those hands in the solve: ~1176 combos instead of ~430 for BTN, about twice
-the time per flop.
+the time per flop. The caller's folded hands (e.g. BB's 72o) are probed
+the same way, so every class of both players has a measured factor
+(--opener-probe-only skips that).
 
 The fit records whether the opener is in position ("opener_ip"); the
 preflop solver applies it to single-raised pots with that role. Spots
 without library flops (e.g. SB-r3_BB-c) solve another spot's flop list
 (--flops-from).
+
+Factors are smoothed toward a model of hand shape, by each class's own noise
+(poker_solver/preflop/smoothing.py); the raw factors and standard errors are
+kept as R_raw and se. --no-smooth writes the raw factors as R.
 
 Each flop's root EVs are cached under solver/runs/realization/<spot>/, so an
 interrupted run resumes and refitting needs no new solves.
@@ -51,6 +57,7 @@ from flop_subset import FEATURE_W, canonical, features, spell  # noqa: E402
 from poker_solver.postflop import native  # noqa: E402
 from poker_solver.postflop.cards import parse_board  # noqa: E402
 from poker_solver.preflop.classes import CLASS_OF_COMBO, NAMES, to_combos  # noqa: E402
+from poker_solver.preflop.smoothing import smooth  # noqa: E402
 
 PREFLOP = ROOT / "poker_solver/preflop/preflop_6max.json"
 LIBRARY_TREE = ROOT / "poker_solver/postflop/library_tree.json"
@@ -78,25 +85,23 @@ def flop_weights(solved: list[str]) -> dict[str, float]:
     return dict(zip(solved, share.tolist()))
 
 
-def solve_root(spot: dict, flop: str, ranges, iters: int, target: float, tree: dict, compress: bool, probe=None, probe_player: int = 1) -> dict:
-    """Root per-hand EVs and equities. `probe`: weights for `probe_player`
-    whose hands outside the solved range are scored by best response and
-    appended to that player's lists."""
+def solve_root(spot: dict, flop: str, ranges, iters: int, target: float, tree: dict, compress: bool, probes=()) -> dict:
+    """Root per-hand EVs and equities. `probes`: (player, weights) pairs;
+    that player's hands outside the solved range are scored by best
+    response and appended to its lists."""
     t0 = time.time()
     res = native.solve(
         flop, ranges, spot["pot"], spot["stack"], iters, tree,
         report_every=25, target_pct_pot=target, node_details=True, compress=compress,
-        probe=None if probe is None else (probe_player, probe),
+        probes=list(probes),
     )
     root = res["nodes"][0]
     assert root["path"] == "", root["path"]
-    hands, ev, eq = res["hands"], root["ev"], root["equity"]
-    if probe is not None:
-        pr = res["probe"]
-        q = probe_player
+    hands, ev, eq = list(res["hands"]), list(root["ev"]), list(root["equity"])
+    for pr in res.get("probes", []):
+        q = pr["player"]
         played = set(hands[q])
         extra = [i for i, c in enumerate(pr["hands"]) if c not in played]
-        hands, ev, eq = list(hands), list(ev), list(eq)
         hands[q] = hands[q] + [pr["hands"][i] for i in extra]
         ev[q] = ev[q] + [pr["ev"][i] for i in extra]
         eq[q] = eq[q] + [pr["equity"][i] for i in extra]
@@ -112,23 +117,35 @@ def solve_root(spot: dict, flop: str, ranges, iters: int, target: float, tree: d
 
 
 def fit(spot: dict, solves: list[dict], weights: dict[str, float]):
-    """R[p][class], plus the summed equity mass per class (0 = no data)."""
+    """R[p][class], its standard error, and the summed equity mass per class
+    (0 = no data).
+
+    R is a weighted ratio estimator over flops, sum W*share / sum W*eq, so
+    its variance is sum W^2 (share_f - R eq_f)^2 / (sum W eq_f)^2 with each
+    flop as one draw (n/(n-1) corrected).
+    """
     pot = spot["pot"]
-    share = np.zeros((2, 169))
-    eq = np.zeros((2, 169))
-    for s in solves:
-        W = weights[s["flop"]]
+    n = len(solves)
+    share_f = np.zeros((n, 2, 169))
+    eq_f = np.zeros((n, 2, 169))
+    W = np.array([weights[s["flop"]] for s in solves])
+    for i, s in enumerate(solves):
         for p in (0, 1):
             hands = np.array(s["hands"][p])
             ev = np.array(s["ev"][p], dtype=float)
             e = np.array(s["equity"][p], dtype=float)
             ok = np.isfinite(ev) & np.isfinite(e)
             cls = CLASS_OF_COMBO[hands[ok]]
-            np.add.at(share[p], cls, W * (ev[ok] + pot / 2) / pot)
-            np.add.at(eq[p], cls, W * e[ok])
+            np.add.at(share_f[i, p], cls, (ev[ok] + pot / 2) / pot)
+            np.add.at(eq_f[i, p], cls, e[ok])
+    share = np.einsum("f,fpc->pc", W, share_f)
+    eq = np.einsum("f,fpc->pc", W, eq_f)
     with np.errstate(invalid="ignore", divide="ignore"):
         R = np.where(eq > 0, share / eq, np.nan)
-    return R, eq
+        resid = share_f - np.nan_to_num(R)[None] * eq_f
+        var = np.einsum("f,fpc->pc", W**2, resid**2) / eq**2 * (n / max(n - 1, 1))
+        se = np.where(eq > 0, np.sqrt(var), np.nan)
+    return R, se, eq
 
 
 def main():
@@ -145,6 +162,8 @@ def main():
     # 24 GB machine; 16-bit halves that and runs rainbow flops ~2x faster.
     ap.add_argument("--f32", action="store_true", help="f32 regrets and strategy sums instead of 16-bit")
     ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--opener-probe-only", action="store_true", help="probe only the opener's folded hands (the caller's get no factor; reuses older caches)")
+    ap.add_argument("--no-smooth", action="store_true", help="write the raw factors as R instead of smoothing them toward a hand-shape model")
     ap.add_argument("--preflop", default=str(PREFLOP), help="preflop solution whose ranges to solve (refit iterations)")
     args = ap.parse_args()
 
@@ -172,12 +191,17 @@ def main():
     w = [np.array(spot["ranges"]["oop"]), np.array(spot["ranges"]["ip"])]
     w[po] = np.maximum(w[po], args.floor)
     ranges = (to_combos(w[0]), to_combos(w[1]))
-    # Without a floor, every class gets a root EV from the probe.
-    probe = None if args.floor > 0 else to_combos(np.ones(169))
+    # Without a floor, every class of the opener's gets a root EV from a
+    # probe, and (unless --opener-probe-only) so does every class of the
+    # caller's: what calling with a hand it folds would win.
+    everything = to_combos(np.ones(169))
+    probes = [] if args.floor > 0 else [(po, everything)]
+    if args.floor == 0 and not args.opener_probe_only:
+        probes.append((1 - po, everything))
     # The cache key covers everything that changes a solve's result.
     # The ranges are hashed so a refit on a new preflop solution re-solves.
     rhash = hashlib.sha1(np.concatenate(ranges).astype(np.float32).tobytes()).hexdigest()[:8]
-    method = f"floor{args.floor}" if args.floor > 0 else "probe"
+    method = f"floor{args.floor}" if args.floor > 0 else ("probe" if args.opener_probe_only else "probe2")
     key = f"{method}_t{args.target}_i{args.iters}_r{rhash}" + ("" if args.f32 else "_c16") + ("" if po == 1 else "_oop")
     cache = CACHE / args.spot / key
     cache.mkdir(parents=True, exist_ok=True)
@@ -189,12 +213,12 @@ def main():
             solves.append(json.loads(path.read_text()))
             continue
         print(f"[{i + 1}/{len(order)}] {flop} (stands for {100 * weights[flop]:.1f}% of flops)", flush=True)
-        s = solve_root(spot, flop, ranges, args.iters, args.target, tree, compress=not args.f32, probe=probe, probe_player=po)
+        s = solve_root(spot, flop, ranges, args.iters, args.target, tree, compress=not args.f32, probes=probes)
         path.write_text(json.dumps(s, separators=(",", ":")))
         print(f"  {s['iterations']} it, {s['pct_pot']:.2f}% pot, {s['seconds']} s", flush=True)
         solves.append(s)
 
-    R, eq = fit(spot, solves, weights)
+    R, se, eq = fit(spot, solves, weights)
     pre_w = [np.array(spot["ranges"]["oop"]), np.array(spot["ranges"]["ip"])]
     names = [spot["oop"], spot["ip"]]
     out = {
@@ -209,16 +233,28 @@ def main():
         "target_pct_pot": args.target,
         "classes": NAMES,
         # Range-weighted mean R per side: comparable to game.py's constants.
+        "smoothed": not args.no_smooth,
         "mean": {},
+        # R is what the preflop solver reads: smoothed unless --no-smooth.
         "R": {},
+        "R_raw": {},
+        "se": {},
+        "tau": {},
     }
+    rnd = lambda v: [None if not np.isfinite(x) else round(float(x), 4) for x in v]  # noqa: E731
     for p, side in enumerate(("oop", "ip")):
-        r = R[p]
-        ok = np.isfinite(r)
+        raw = R[p]
+        r = raw
+        if not args.no_smooth:
+            r, _, tau = smooth(raw, se[p])
+            out["tau"][side] = round(tau, 4)
+        ok = np.isfinite(raw)
         m = float(np.average(r[ok], weights=(pre_w[p] * eq[p])[ok])) if ok.any() else float("nan")
         out["mean"][side] = round(m, 4)
-        out["R"][side] = [None if not np.isfinite(x) else round(float(x), 4) for x in r]
-        print(f"{names[p]} ({side}): range-weighted mean R {m:.3f}")
+        out["R"][side] = rnd(r)
+        out["R_raw"][side] = rnd(raw)
+        out["se"][side] = rnd(se[p])
+        print(f"{names[p]} ({side}): range-weighted mean R {m:.3f}" + (f", tau {out['tau'][side]:.3f}" if side in out["tau"] else ""))
         print("  " + "  ".join(f"{c} {r[NAMES.index(c)]:.2f}" for c in WATCH if np.isfinite(r[NAMES.index(c)])))
     Path(args.out).write_text(json.dumps(out, indent=1))
     print(f"wrote {args.out}")
