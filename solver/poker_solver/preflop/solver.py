@@ -31,18 +31,27 @@ from poker_solver.preflop.game import Decision, PreflopConfig, Terminal, build_t
 
 def load_class_realization(name: str) -> dict:
     """A fit from scripts/fit_realization.py: {"pot_type", "ip": R[169],
-    "oop": R[169], "opener_ip": bool or None}. Classes the fit has no data
-    for take that side's range-weighted mean."""
+    "oop": R[169], "opener_ip": bool or None, "pair": (opener, caller) or
+    None}. `pair` comes from a single-raised spot id like "UTG-r2.5_BB-c".
+    Classes the fit has no data for take that side's range-weighted mean."""
     path = Path(name)
     if not path.exists():  # a file in this package
         path = Path(__file__).parent / name
     fit = json.loads(path.read_text())
-    out = {"pot_type": fit["pot_type"], "opener_ip": fit.get("opener_ip")}
+    out = {"pot_type": fit["pot_type"], "opener_ip": fit.get("opener_ip"), "pair": _pair_of(fit.get("spot", ""))}
     for side in ("ip", "oop"):
         r = np.array([np.nan if x is None else x for x in fit["R"][side]], dtype=float)
         r[~np.isfinite(r)] = fit["mean"][side]
         out[side] = r
     return out
+
+
+def _pair_of(spot_id: str) -> tuple[str, str] | None:
+    """(opener, caller) of a single-raised spot id ("UTG-r2.5_BB-c")."""
+    parts = spot_id.split("_")
+    if len(parts) != 2 or "-r" not in parts[0] or not parts[1].endswith("-c"):
+        return None
+    return parts[0].split("-r")[0], parts[1][:-2]
 
 
 class PreflopSolver:
@@ -76,7 +85,9 @@ class PreflopSolver:
         else:
             a_ip = self.cfg.in_position(self.cfg.positions[a], self.cfg.positions[b])
             # A single-raised pot's pair is (opener, caller).
-            r_ip, r_oop = self.realization(t.pot_type, opener_ip=a_ip if t.pot_type == "srp" else None)
+            srp = t.pot_type == "srp"
+            pair = (self.cfg.positions[a], self.cfg.positions[b]) if srp else None
+            r_ip, r_oop = self.realization(t.pot_type, opener_ip=a_ip if srp else None, pair=pair)
             ra, rb = (r_ip, r_oop) if a_ip else (r_oop, r_ip)
             # Rows are a's class, columns b's.
             ra = np.broadcast_to(ra, (169,))[:, None]
@@ -86,16 +97,20 @@ class PreflopSolver:
         u_b = (1 - share_a) * t.pot - t.contrib[b]
         return self.joint * u_a, (self.joint * u_b).T
 
-    def realization(self, pot_type: str, opener_ip: bool | None = None):
+    def realization(self, pot_type: str, opener_ip: bool | None = None, pair: tuple[str, str] | None = None):
         """(R in position, R out of position) for a called pot: constants,
         or per-class arrays from a fit. `opener_ip` (single-raised pots):
         whether the opener is in position, to pick the fit made for that
-        role; with fits but none for the role, the constants."""
+        role; `pair` (opener, caller) prefers a fit made for exactly that
+        pot. With fits but none for the role, the constants."""
         r_ip, r_oop = self.cfg.realization_for(pot_type)
         fits = self.fitted
         if opener_ip is not None:
-            # A fit made for this role first, then fits without a role.
-            fits = [f for f in fits if f["opener_ip"] == opener_ip] + [f for f in fits if f["opener_ip"] is None]
+            # A fit for this exact pot, then for this role, then fits
+            # without a role.
+            exact = [f for f in fits if pair is not None and f["pair"] == pair]
+            role = [f for f in fits if f["opener_ip"] == opener_ip and f not in exact]
+            fits = exact + role + [f for f in fits if f["opener_ip"] is None]
         if not fits:
             return r_ip, r_oop
         fit = fits[0]

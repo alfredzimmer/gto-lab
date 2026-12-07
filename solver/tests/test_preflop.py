@@ -212,3 +212,25 @@ def test_class_realization_picks_the_fit_for_the_openers_role(tmp_path):
     mixed = PreflopSolver(PreflopConfig(**cfg, class_realization=(legacy, sb)))
     check(mixed, False, (1.1, 0.9))
     check(mixed, True, (1.3, 0.7))
+
+
+def test_class_realization_prefers_the_fit_for_the_exact_pot(tmp_path):
+    """A fit whose spot names the pot's opener and caller beats a fit that
+    only matches the opener's role; other pots of that role keep the role
+    fit."""
+    import json
+
+    def fit(name, spot, r_ip, r_oop):
+        d = {"spot": spot, "pot_type": "srp", "opener_ip": True, "R": {"ip": [r_ip] * 169, "oop": [r_oop] * 169}, "mean": {"ip": r_ip, "oop": r_oop}}
+        (tmp_path / name).write_text(json.dumps(d))
+        return str(tmp_path / name)
+
+    btn = fit("btn.json", "BTN-r2.5_BB-c", 1.2, 0.8)
+    utg = fit("utg.json", "UTG-r2.5_BB-c", 1.05, 0.95)
+    s = PreflopSolver(PreflopConfig(**{**HU_PUSH_FOLD, "stack": 20.0}, class_realization=(btn, utg)))
+    ip, oop = s.realization("srp", opener_ip=True, pair=("UTG", "BB"))
+    np.testing.assert_allclose((ip[0], oop[0]), (1.05, 0.95))
+    ip, oop = s.realization("srp", opener_ip=True, pair=("CO", "BB"))
+    np.testing.assert_allclose((ip[0], oop[0]), (1.2, 0.8))
+    ip, oop = s.realization("srp", opener_ip=True)
+    np.testing.assert_allclose((ip[0], oop[0]), (1.2, 0.8))
