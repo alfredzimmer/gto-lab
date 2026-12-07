@@ -33,6 +33,12 @@ export interface PreflopNode {
   rare: boolean;
   /** strategy[action][class], classes in 13x13 grid order (A..2) */
   strategy: number[][];
+  /**
+   * ev[action][class]: bb net for the hand if the player takes that action,
+   * everyone following the strategy afterwards (null where the class can't
+   * be here). Absent in older exports and on untrained nodes.
+   */
+  ev?: (number | null)[][];
 }
 
 export interface PreflopSpot {

@@ -145,6 +145,13 @@ export interface Grade {
   mix: number[];
   /** the most frequent action */
   best: string;
+  /** each action's EV for this hand (bb), when the export has EVs */
+  evs?: (number | null)[];
+  /**
+   * bb lost against the solution's own play of this hand (its
+   * strategy-weighted EV), never negative; when the export has EVs
+   */
+  evLoss?: number;
 }
 
 /** Below this frequency an action counts as a mistake. */
@@ -164,7 +171,21 @@ export function grade(node: PreflopNode, cls: number, action: string): Grade {
   const freq = mix[k];
   const verdict: Verdict =
     freq >= top - 0.02 ? "best" : freq >= OK_FREQ ? "ok" : "mistake";
-  return { verdict, freq, mix, best: node.actions[mix.indexOf(top)] };
+  const out: Grade = {
+    verdict,
+    freq,
+    mix,
+    best: node.actions[mix.indexOf(top)],
+  };
+  const evs = node.ev?.map((row) => row[cls]);
+  const mine = evs?.[k];
+  if (evs && mine != null && evs.every((v, i) => v != null || mix[i] < 1e-9)) {
+    // The solution's value for the hand: its mix over the actions it takes.
+    const sol = evs.reduce<number>((s, v, i) => s + (v ?? 0) * mix[i], 0);
+    out.evs = evs;
+    out.evLoss = Math.max(0, sol - mine);
+  }
+  return out;
 }
 
 export interface Score {
@@ -174,6 +195,8 @@ export interface Score {
   mistakes: number;
   /** consecutive answers that weren't mistakes */
   streak: number;
+  /** total bb lost against the solution, over graded hands with EVs */
+  evLost: number;
 }
 
 export const EMPTY_SCORE: Score = {
@@ -182,10 +205,12 @@ export const EMPTY_SCORE: Score = {
   ok: 0,
   mistakes: 0,
   streak: 0,
+  evLost: 0,
 };
 
-export function addToScore(s: Score, v: Verdict): Score {
+export function addToScore(s: Score, v: Verdict, evLoss = 0): Score {
   return {
+    evLost: s.evLost + evLoss,
     hands: s.hands + 1,
     best: s.best + (v === "best" ? 1 : 0),
     ok: s.ok + (v === "ok" ? 1 : 0),

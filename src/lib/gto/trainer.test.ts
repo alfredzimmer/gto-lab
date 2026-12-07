@@ -116,12 +116,41 @@ describe("grade", () => {
     expect(g.best).toBe("c");
     expect(g.freq).toBeCloseTo(0.05);
   });
+  test("EV loss against the solution's own mix", () => {
+    const withEv = { ...node, ev: [[-1], [0.5], [0.4]] };
+    // Solution: .05 * -1 + .6 * .5 + .35 * .4 = 0.39
+    expect(grade(withEv, 0, "c").evLoss).toBeCloseTo(0);
+    expect(grade(withEv, 0, "r7.5").evLoss).toBeCloseTo(0);
+    expect(grade(withEv, 0, "f").evLoss).toBeCloseTo(1.39);
+    expect(grade(node, 0, "f").evLoss).toBeUndefined();
+  });
+
+  test("exported EVs: the solution's actions are within a hair of each other", () => {
+    // Mixed hands are indifferent at equilibrium: no action the solver
+    // takes loses much.
+    for (const sp of spots.slice(0, 40))
+      for (let c = 0; c < 169; c++)
+        sp.node.actions.forEach((a, k) => {
+          if (sp.node.strategy[k][c] < 0.2) return;
+          const g = grade(sp.node, c, a);
+          if (g.evLoss !== undefined) expect(g.evLoss).toBeLessThan(0.15);
+        });
+  });
+
   test("score and streak", () => {
     let s = EMPTY_SCORE;
     s = addToScore(s, "best");
     s = addToScore(s, "ok");
     expect(s.streak).toBe(2);
     s = addToScore(s, "mistake");
-    expect(s).toEqual({ hands: 3, best: 1, ok: 1, mistakes: 1, streak: 0 });
+    expect(s).toEqual({
+      hands: 3,
+      best: 1,
+      ok: 1,
+      mistakes: 1,
+      streak: 0,
+      evLost: 0,
+    });
+    expect(addToScore(s, "ok", 0.25).evLost).toBeCloseTo(0.25);
   });
 });
