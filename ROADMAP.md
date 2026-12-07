@@ -94,6 +94,19 @@ see git history.
 - After answering: the hand's action mix and EVs, and the whole range at
   the spot.
 
+### Hand reviewer (`/review`)
+
+- Paste or pick PokerStars hold'em cash histories; they stay in the browser
+  (IndexedDB). Each hand is keyed by its hand number, so re-imports and
+  overlapping exports never add a hand twice. Tournaments, other games and
+  hands without hero cards are skipped with a reason.
+- Results graph in bb (total, showdown, non-showdown), bb/100, and a table of
+  recent hands with each preflop line.
+- Preflop review: each hero decision graded against the solved strategy
+  (Best / In the mix / Mistake, bb lost), with a link to that spot in the
+  study page (`/study?line=...`). Raises map to the nearest solved size
+  ("approx" when >15% off); limps and short-handed tables aren't graded.
+
 ### Measured in the browser (M5, 9 threads)
 
 | Spot | Result |
@@ -164,22 +177,18 @@ In priority order.
 A tracker for your own hands, in the style of
 [PokerTracker](https://www.pokertracker.com/), checked against the solver:
 
-- **Import hand histories idempotently.** Each hand is keyed by its site and
-  hand ID, so importing the same file twice, or overlapping exports, never
-  duplicates a hand. Start with one site's text format and add parsers per
-  site.
-- **Results graph.** A line of cumulative winnings (bb) over hands. Like
-  PokerTracker, it could also draw all-in-adjusted EV and the showdown and
-  non-showdown lines.
-- **Review each hand against the solution.** Open an imported hand in the study
-  line at its spot and flop, and see each decision's frequency and EV loss
-  (this shares the grading with §3).
-- **Open questions:**
-  - Which sites' formats to import first.
-  - Whether hands stay in the browser (IndexedDB, like stored solves) or need
-    accounts and a server. Browser-only is private and needs no backend.
-  - Only 6-max 100bb cash hands match the solved game. Other formats can be
-    graphed but not reviewed.
+- Done (see Built): idempotent PokerStars import, kept in the browser;
+  results graph with showdown / non-showdown lines; preflop decisions graded
+  with links into the study page. The open questions were settled with
+  defaults that are easy to revisit: PokerStars text first, browser-only.
+- Next:
+  - Postflop review: open the hand at its flop in the study line (library
+    or browser solve) and grade each postflop decision.
+  - All-in adjusted EV line on the results graph (needs equity at the
+    all-in).
+  - More sites' formats (GG, Winamax, ...), one parser each.
+  - Only 6-max ~100bb cash hands match the solved game; others are graphed
+    but not graded.
 
 ### 6. More game formats: 8-max, antes, rake, stack depths (long-term)
 
@@ -211,11 +220,12 @@ version.
   - Smaller files: uint8 frequencies instead of 3-decimal JSON floats, and
     drop the per-file `hands` list (it follows from the ranges and the
     board). With brotli, roughly a tenth of today's ~130 KB per flop.
-- **First step:** each library file stores only `spot` and `bet_tree`. Add a
-  full `game` block (stacks per player, blinds, ante, rake, side-game terms,
-  where the ranges came from, solver version) and its hash in
-  `build_postflop_library.py` before a second format arrives, so the 101
-  existing files don't need migrating later.
+- **First step, done:** every library file carries a `game` block (format,
+  rake, pot, a hash of both players' class ranges, bet tree, side game) and
+  `game_hash`; a solve is keyed by `(game_hash, flop)`, and the solver's
+  version is recorded next to it (`solver/poker_solver/game.py`). The 101
+  existing flops were backfilled after checking that the checked-in ranges
+  reproduce each file's solved weights; all share one game.
 
 ### 7. Side games: squid, 7-2, nit game (long-term)
 
