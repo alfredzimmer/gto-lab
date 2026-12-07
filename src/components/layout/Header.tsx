@@ -4,7 +4,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 /** Task-first navigation. */
-const NAV = [{ name: "Study", href: "/study" }] as const;
+const NAV = [
+  { name: "Study", href: "/study" },
+  { name: "Review", href: "/review" },
+] as const;
 
 export default function Header() {
   const pathname = usePathname();

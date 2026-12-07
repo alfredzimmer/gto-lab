@@ -1,0 +1,119 @@
+PokerStars Hand #100000000001:  Hold'em No Limit ($0.25/$0.50 USD) - 2026/11/30 20:00:00 ET
+Table 'Testtable I' 6-max Seat #4 is the button
+Seat 1: Alice ($50 in chips)
+Seat 2: Bob 2 ($62.30 in chips)
+Seat 3: Carol ($48 in chips)
+Seat 4: Hero ($50 in chips)
+Seat 5: Dan ($50 in chips)
+Seat 6: Erin ($75 in chips)
+Dan: posts small blind $0.25
+Erin: posts big blind $0.50
+*** HOLE CARDS ***
+Dealt to Hero [Ah Kd]
+Alice: folds
+Bob 2: folds
+Carol: folds
+Hero: raises $0.75 to $1.25
+Dan: folds
+Erin: calls $0.75
+*** FLOP *** [Kh 7d 2c]
+Erin: checks
+Hero: bets $0.85
+Erin: folds
+Uncalled bet ($0.85) returned to Hero
+Hero collected $2.62 from pot
+Hero: doesn't show hand
+*** SUMMARY ***
+Total pot $2.75 | Rake $0.13
+Board [Kh 7d 2c]
+Seat 4: Hero (button) collected ($2.62)
+
+PokerStars Hand #100000000002:  Hold'em No Limit ($0.25/$0.50 USD) - 2026/11/30 20:01:10 ET
+Table 'Testtable I' 6-max Seat #2 is the button
+Seat 1: Alice ($50 in chips)
+Seat 2: Bob 2 ($62.30 in chips)
+Seat 3: Carol ($48 in chips)
+Seat 4: Hero ($52.12 in chips)
+Seat 5: Dan ($49.75 in chips)
+Seat 6: Erin ($74.25 in chips)
+Carol: posts small blind $0.25
+Hero: posts big blind $0.50
+*** HOLE CARDS ***
+Dealt to Hero [9s 8s]
+Dan: folds
+Erin: folds
+Alice: folds
+Bob 2: raises $0.75 to $1.25
+Carol: folds
+Hero: calls $0.75
+*** FLOP *** [Ts 7c 2d]
+Hero: checks
+Bob 2: bets $1.50
+Hero: calls $1.50
+*** TURN *** [Ts 7c 2d] [4h]
+Hero: checks
+Bob 2: bets $3
+Hero: calls $3
+*** RIVER *** [Ts 7c 2d 4h] [Kd]
+Hero: checks
+Bob 2: checks
+*** SHOW DOWN ***
+Hero: shows [9s 8s] (high card King)
+Bob 2: shows [Tc Jc] (a pair of Tens)
+Bob 2 collected $11.25 from pot
+*** SUMMARY ***
+Total pot $11.75 | Rake $0.50
+Board [Ts 7c 2d 4h Kd]
+
+PokerStars Hand #100000000003:  Hold'em No Limit ($0.25/$0.50 USD) - 2026/11/30 20:02:30 ET
+Table 'Testtable I' 6-max Seat #6 is the button
+Seat 1: Alice ($50 in chips)
+Seat 2: Bob 2 ($62.30 in chips)
+Seat 3: Carol ($48 in chips)
+Seat 4: Hero ($46.37 in chips)
+Seat 5: Dan ($56 in chips)
+Seat 6: Erin ($74 in chips) is sitting out
+Alice: posts small blind $0.25
+Bob 2: posts big blind $0.50
+*** HOLE CARDS ***
+Dealt to Hero [7c 2d]
+Carol: raises $0.75 to $1.25
+Hero: folds
+Dan: folds
+Alice: folds
+Bob 2: folds
+Uncalled bet ($0.75) returned to Carol
+Carol collected $1.25 from pot
+*** SUMMARY ***
+Total pot $1.25 | Rake $0
+
+PokerStars Hand #100000000004: Tournament #123456, $10+$1 USD Hold'em No Limit - Level I (10/20) - 2026/11/30 20:03:00 ET
+Table '123456 1' 9-max Seat #1 is the button
+Seat 1: Hero (1500 in chips)
+
+PokerStars Hand #100000000001:  Hold'em No Limit ($0.25/$0.50 USD) - 2026/11/30 20:00:00 ET
+Table 'Testtable I' 6-max Seat #4 is the button
+Seat 1: Alice ($50 in chips)
+Seat 2: Bob 2 ($62.30 in chips)
+Seat 3: Carol ($48 in chips)
+Seat 4: Hero ($50 in chips)
+Seat 5: Dan ($50 in chips)
+Seat 6: Erin ($75 in chips)
+Dan: posts small blind $0.25
+Erin: posts big blind $0.50
+*** HOLE CARDS ***
+Dealt to Hero [Ah Kd]
+Alice: folds
+Bob 2: folds
+Carol: folds
+Hero: raises $0.75 to $1.25
+Dan: folds
+Erin: calls $0.75
+*** FLOP *** [Kh 7d 2c]
+Erin: checks
+Hero: bets $0.85
+Erin: folds
+Uncalled bet ($0.85) returned to Hero
+Hero collected $2.62 from pot
+*** SUMMARY ***
+Total pot $2.75 | Rake $0.13
