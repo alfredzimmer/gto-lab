@@ -81,6 +81,19 @@ see git history.
   actions.
 - Per-hand strategy, EV and equity; range-vs-range equity chart.
 
+### Preflop trainer (`/train`)
+
+- Deals a spot and a hand from the solved preflop tree: spots by how often
+  the line comes up (square-rooted, so 3-bet and 4-bet spots still appear),
+  hands from the range that reaches the spot, leaning toward mixed or close
+  answers. Filters by spot kind and position; keys 1–4 and Space.
+- Grades each answer: Best (the solution's most frequent action), In the
+  mix (taken at least 15% of the time) or Mistake, plus the bb lost against
+  the solution's own play of the hand. The preflop export carries every
+  action's EV per hand (`PreflopSolver.action_values`).
+- After answering: the hand's action mix and EVs, and the whole range at
+  the spot.
+
 ### Measured in the browser (M5, 9 threads)
 
 | Spot | Result |
@@ -133,8 +146,11 @@ In priority order.
 
 ### 3. Training
 
-- A preflop trainer graded against the solved strategy.
-- Postflop decisions graded by EV loss against the solution.
+- ~~A preflop trainer graded against the solved strategy.~~ Done (`/train`,
+  see Built).
+- Postflop decisions graded by EV loss against the solution. Browser-solved
+  streets already carry per-hand EVs at every node, so the study line can
+  grade a chosen action the same way.
 
 ### 4. Solution quality in the browser
 
