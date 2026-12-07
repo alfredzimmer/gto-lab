@@ -247,6 +247,12 @@ function PreflopVerdict({
               </span>
             )}
             {d.approx && <span className="text-ink-3"> · approx</span>}
+            <a
+              href={`/study?line=${encodeURIComponent(d.tokens.join(" "))}`}
+              className="ml-1 text-accent hover:underline"
+            >
+              study
+            </a>
           </span>
         );
       })}
