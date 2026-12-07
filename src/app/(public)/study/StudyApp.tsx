@@ -97,7 +97,7 @@ import {
 } from "@/lib/gto/streets";
 import { FLOP_TREES } from "@/lib/gto/trees";
 import { spotRanges } from "@/lib/gto/practical";
-import { describeLine } from "@/lib/gto/preflop";
+import { describeLine, validLine } from "@/lib/gto/preflop";
 
 const CLASSES = handClasses();
 const STREET_NAME: Record<number, string> = {
@@ -231,6 +231,16 @@ export default function StudyApp() {
       .then(setIndex)
       .catch(() => setIndexFailed(true));
   }, []);
+
+  // A `?line=UTG:f HJ:r2.5 ...` link opens at that preflop line (the part
+  // of it the solved tree has), once, when the tree loads.
+  useEffect(() => {
+    if (!tree) return;
+    const param = new URLSearchParams(window.location.search).get("line");
+    if (!param) return;
+    const line = validLine(tree, param.split(" ").filter(Boolean));
+    if (line.length) setLinePre(line);
+  }, [tree]);
 
   const pState = useMemo(
     () => (tree ? preState(tree, pre) : null),

@@ -304,3 +304,24 @@ export function actionColors(node: PreflopNode): Record<string, string> {
 }
 
 export { fmt };
+
+/**
+ * The longest prefix of `tokens` that the solved tree has, each token an
+ * action of the decision before it (e.g. from a `?line=` link). Anything
+ * after the first unknown token is dropped.
+ */
+export function validLine(tree: PreflopTree, tokens: string[]): string[] {
+  const out: string[] = [];
+  for (const t of tokens) {
+    const node = tree.nodes.get(pathOf(out));
+    const [pos, act] = t.split(":");
+    if (!node || node.position !== pos || !node.actions.includes(act)) break;
+    out.push(t);
+  }
+  return out;
+}
+
+/** A study page link that opens at this preflop line. */
+export function studyLink(tokens: string[]): string {
+  return `/study?line=${encodeURIComponent(tokens.join(" "))}`;
+}
