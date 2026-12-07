@@ -82,3 +82,16 @@ def test_probe_scores_hands_outside_the_range():
         assert probe_ev[c] >= ev - 1e-4
     outside = [i for i, c in enumerate(pr["hands"]) if c not in set(out["hands"][1])]
     assert all(np.isfinite(pr["ev"][i]) and 0 <= pr["equity"][i] <= 1 for i in outside)
+
+
+def test_probes_score_both_players():
+    # One probe per player in `probes` gives each player's results, the same
+    # as probing that player alone; two probes for one player are refused.
+    both = native.solve(RIVER, RANGES, 10, 45, 100, report_every=50, probes=[(0, np.ones(1326)), (1, np.ones(1326))])
+    assert "probe" not in both and [p["player"] for p in both["probes"]] == [0, 1]
+    for p in (0, 1):
+        alone = native.solve(RIVER, RANGES, 10, 45, 100, report_every=50, probe=(p, np.ones(1326)))["probe"]
+        assert both["probes"][p]["hands"] == alone["hands"]
+        np.testing.assert_allclose(both["probes"][p]["ev"], alone["ev"], atol=1e-5)
+    with pytest.raises(RuntimeError, match="two probes"):
+        native.solve(RIVER, RANGES, 10, 45, 10, probe=(1, np.ones(1326)), probes=[(1, np.ones(1326))])

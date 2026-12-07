@@ -49,6 +49,10 @@ pub struct Spec {
     /// Doesn't change the solve; costs one best-response pass at the end.
     #[serde(default)]
     pub probe: Option<ProbeSpec>,
+    /// More probes, at most one per player (e.g. both players' folded
+    /// hands); output as `probes`, after `probe` if both are given.
+    #[serde(default)]
+    pub probes: Vec<ProbeSpec>,
 }
 
 /// Hands to score without solving them in: e.g. hands a player folds
@@ -253,6 +257,8 @@ struct Output<'a> {
     tree: TreeStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     probe: Option<ProbeOut>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    probes: Vec<ProbeOut>,
 }
 
 fn count(node: &Node, s: &mut TreeStats, hands: [usize; 2], bytes_per_cell: usize) {
@@ -401,8 +407,9 @@ pub struct Session {
     pub trace: Vec<Report>,
     br: [f64; 2],
     done: bool,
-    /// `spec.probe`'s player and its evaluator (hands and showdowns only).
-    pub probe: Option<(usize, Solver)>,
+    /// Each probe's player and its evaluator (hands and showdowns only):
+    /// `spec.probe` first, then `spec.probes`.
+    pub probe: Vec<(usize, Solver)>,
 }
 
 impl Session {
@@ -434,25 +441,26 @@ impl Session {
         let mut stats = TreeStats::default();
         let hands = [solver.hands[0].len(), solver.hands[1].len()];
         count(&solver.root, &mut stats, hands, if spec.compress { 2 } else { 4 });
-        let probe = match &spec.probe {
-            None => None,
-            Some(pr) => {
-                if pr.player > 1 || pr.range.len() != 1326 {
-                    return Err("probe needs a player (0 or 1) and 1326 weights".into());
-                }
-                if !spec.locks.is_empty() {
-                    return Err("probe can't be combined with locks".into());
-                }
-                let mut ranges = [&spec.oop[..], &spec.ip[..]];
-                ranges[pr.player] = &pr.range;
-                // Same spec, same tree and swaps: the showdown indices match.
-                let (root, swaps) = build_root(&spec, &board);
-                let mut ev = Solver::evaluator(&board, ranges, spec.pot, root, &swaps)
-                    .map_err(|e| format!("probe: {e}"))?;
-                ev.set_rake(spec.rake_rate, cap);
-                Some((pr.player, ev))
+        let mut probe = Vec::new();
+        for pr in spec.probe.iter().chain(&spec.probes) {
+            if pr.player > 1 || pr.range.len() != 1326 {
+                return Err("probe needs a player (0 or 1) and 1326 weights".into());
             }
-        };
+            if !spec.locks.is_empty() {
+                return Err("probe can't be combined with locks".into());
+            }
+            if probe.iter().any(|(q, _)| *q == pr.player) {
+                return Err(format!("two probes for player {}", pr.player));
+            }
+            let mut ranges = [&spec.oop[..], &spec.ip[..]];
+            ranges[pr.player] = &pr.range;
+            // Same spec, same tree and swaps: the showdown indices match.
+            let (root, swaps) = build_root(&spec, &board);
+            let mut ev = Solver::evaluator(&board, ranges, spec.pot, root, &swaps)
+                .map_err(|e| format!("probe: {e}"))?;
+            ev.set_rake(spec.rake_rate, cap);
+            probe.push((pr.player, ev));
+        }
         let fingerprint = fingerprint(&spec, &board);
         Ok(Session { spec, fingerprint, solver, stats, trace: Vec::new(), br: [0.0; 2], done: false, probe })
     }
@@ -604,17 +612,22 @@ impl Session {
             nodes,
             tree: self.stats,
             probe: None,
+            probes: Vec::new(),
         };
         serde_json::to_string(&out).expect("serialize output")
     }
 
-    /// `spec.probe` at the root (None without one).
-    fn probe_out(&self, board: &[u8]) -> Option<ProbeOut> {
-        let (p, ev_solver) = self.probe.as_ref()?;
-        let ev = ev_solver.probe_evs(&self.solver, *p).expect("checked against this spec in new");
-        let reach = [0, 1].map(|q| if q == *p { ev_solver.hands[q].w.clone() } else { self.solver.hands[q].w.clone() });
-        let equity = hand_equity(ev_solver, board, &reach)[*p].clone();
-        Some(ProbeOut { player: *p, hands: ev_solver.hands[*p].combo.clone(), ev, equity })
+    /// Every probe's results at the root, in spec order.
+    fn probe_out(&self, board: &[u8]) -> Vec<ProbeOut> {
+        self.probe
+            .iter()
+            .map(|(p, ev_solver)| {
+                let ev = ev_solver.probe_evs(&self.solver, *p).expect("checked against this spec in new");
+                let reach = [0, 1].map(|q| if q == *p { ev_solver.hands[q].w.clone() } else { self.solver.hands[q].w.clone() });
+                let equity = hand_equity(ev_solver, board, &reach)[*p].clone();
+                ProbeOut { player: *p, hands: ev_solver.hands[*p].combo.clone(), ev, equity }
+            })
+            .collect()
     }
 
     /// The solution as JSON (same schema the CLI writes).
@@ -623,7 +636,7 @@ impl Session {
         let board = parse_board(&self.spec.board).expect("validated in new");
         let details = self.spec.node_details.then(|| (&board[..], [0, 1].map(|p| self.solver.hands[p].w.clone())));
         collect(&self.solver, &self.solver.root, &mut nodes, details);
-        let out = Output {
+        let mut out = Output {
             iterations: self.solver.iterations,
             seconds,
             exploitability: &self.trace,
@@ -632,8 +645,15 @@ impl Session {
             hands: [self.solver.hands[0].combo.clone(), self.solver.hands[1].combo.clone()],
             nodes,
             tree: self.stats,
-            probe: self.probe_out(&board),
+            probe: None,
+            probes: Vec::new(),
         };
+        let mut probes = self.probe_out(&board);
+        // `probe` alone keeps its own field; `probes` lists the rest.
+        if self.spec.probe.is_some() {
+            out.probe = Some(probes.remove(0));
+        }
+        out.probes = probes;
         serde_json::to_string(&out).expect("serialize output")
     }
 }

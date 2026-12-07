@@ -53,6 +53,7 @@ def solve(
     save_state: str | Path | None = None,
     resume_state: str | Path | None = None,
     probe: tuple[int, np.ndarray | str] | None = None,
+    probes: list[tuple[int, np.ndarray | str]] | None = None,
 ) -> dict:
     """Solve a spot natively. Returns the parsed output JSON: exploitability
     trace, EVs, hand lists and starting-street strategies.
@@ -73,7 +74,8 @@ def solve(
     player at the root, best-responding to the opponent's solved strategy
     (output["probe"]: player, hands, ev, equity). Hands outside the solved
     range get what they'd win if added at a tiny weight; costs one
-    best-response pass, and the solve itself is unchanged."""
+    best-response pass, and the solve itself is unchanged. `probes`: more of
+    them, at most one per player (output["probes"], in order)."""
     if not available():
         raise FileNotFoundError(f"build the native solver first: cd {CRATE} && cargo build --release")
     _check_fresh()
@@ -96,9 +98,13 @@ def solve(
         "rake_rate": rake_rate,
         "rake_cap": rake_cap,
     }
+    def _probe(player, rng):
+        return {"player": player, "range": rng if isinstance(rng, str) else [float(x) for x in rng]}
+
     if probe is not None:
-        player, rng = probe
-        spec["probe"] = {"player": player, "range": rng if isinstance(rng, str) else [float(x) for x in rng]}
+        spec["probe"] = _probe(*probe)
+    if probes:
+        spec["probes"] = [_probe(*pr) for pr in probes]
     with tempfile.TemporaryDirectory() as d:
         spec_path, out_path = Path(d) / "spec.json", Path(d) / "out.json"
         spec_path.write_text(json.dumps(spec))

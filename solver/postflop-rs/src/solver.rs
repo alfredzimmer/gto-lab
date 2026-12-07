@@ -813,7 +813,7 @@ mod tests {
         for board in ["Kh9h5c2c", "Kh9d5c2sJh"] {
             let mut s = session(board, &oop, &ip, &all);
             s.step(40);
-            let (_, ev_solver) = s.probe.as_ref().unwrap();
+            let (_, ev_solver) = s.probe.first().unwrap();
             let probe = ev_solver.probe_evs(&s.solver, 1).unwrap();
             let w = [&s.solver.hands[0].w[..], &s.solver.hands[1].w[..]];
             let br = s.solver.per_hand(&s.solver.root, 1, w, true);
