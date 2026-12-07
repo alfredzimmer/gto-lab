@@ -165,6 +165,77 @@ A tracker for your own hands, in the style of
   - Only 6-max 100bb cash hands match the solved game. Other formats can be
     graphed but not reviewed.
 
+### 6. More game formats: 8-max, antes, rake, stack depths (long-term)
+
+Ambitious. Every solved spot is 6-max 100bb today, so a spot and a flop are
+enough to name a solve. Once the format varies, a solve is named by the whole
+game: table size × positions × stacks (per player, possibly unequal) ×
+blinds / ante / straddle × rake (%, cap, no-flop-no-drop) × bet tree × the
+preflop solve the ranges came from × side-game terms (§7) × flop × solver
+version.
+
+- **Solver:** 8-max preflop (two more seats in every range and pot), antes
+  and straddles in the starting pot, unequal stacks (effective stack per
+  pot, side pots preflop). The postflop solver already handles rake.
+- **The library can't cover every format.** Stacks, antes and rake caps are
+  continuous, so precompute common setups (e.g. 100bb 8-max with a BB ante
+  and standard rake) and solve the rest on demand, in the browser or on a
+  worker, caching each result so the next request loads instantly.
+- **Storage:**
+  - Strategies stay as immutable files, moved from `public/` to object
+    storage (S3/R2) behind a CDN and named by a hash of the canonical game
+    definition. A cached on-demand solve is an upload under its hash.
+  - An index (Postgres, or SQLite / a manifest until a server is needed)
+    with one row per solve: typed columns for table size, positions, stacks,
+    ante, rake, flop, exploitability, solver version and file key, plus a
+    `jsonb` column for variant terms. It answers "what's the nearest solved
+    spot to this setup?", and could later hold accounts and saved solves.
+  - Analysis across flops (e.g. BB's check-raise rate by texture): flatten
+    to Parquet and query with DuckDB, no server.
+  - Smaller files: uint8 frequencies instead of 3-decimal JSON floats, and
+    drop the per-file `hands` list (it follows from the ranges and the
+    board). With brotli, roughly a tenth of today's ~130 KB per flop.
+- **First step:** each library file stores only `spot` and `bet_tree`. Add a
+  full `game` block (stacks per player, blinds, ante, rake, side-game terms,
+  where the ranges came from, solver version) and its hash in
+  `build_postflop_library.py` before a second format arrives, so the 101
+  existing files don't need migrating later.
+
+### 7. Side games: squid, 7-2, nit game (long-term)
+
+Ambitious. Solve for equilibrium when the players in a pot get different
+extra amounts for winning it. In a single hand, each game amounts to a
+per-player bonus for the winner on top of the chips:
+
+```
+u_i = chips_i + w_i · 1[i wins the pot] + b_i(hand) · 1[i wins]
+```
+
+- **Nit game:** w_i is the value of escaping the end-of-game payment. It's
+  large for a player who hasn't won a pot yet and zero for one who has.
+- **Squid, including progressive with multipliers:** w_i is the value of the
+  next squid given everyone's squid counts and the multipliers. That needs
+  its own model of the whole game (recursion or simulation over squid
+  counts) that feeds w_i into each hand solve.
+- **7-2:** b_i(hand) is the bounty for winning with 72. Usually it pays
+  even when everyone folds, so bluffing with 72 is part of the strategy;
+  whether the hand must be shown is a rule option.
+- **Not zero-sum.** Bonuses are paid by players outside the hand, so the two
+  players' payoffs no longer cancel. CFR is only guaranteed to reach a Nash
+  equilibrium in two-player zero-sum games; here it's only guaranteed to
+  reach a coarse correlated equilibrium. It usually lands close to Nash in
+  practice, but that has to be measured:
+  - Report each player's best-response gain separately (the current
+    exploitability sums them and assumes zero-sum), and count a solve as
+    converged only when both are small.
+  - Apply the bonus on every path a player wins: fold wins, showdowns, and
+    split pots (a rule decides whether a split counts for a squid).
+- **Preflop needs the bonus too.** When any pot is worth extra, players open
+  and defend much wider, so flop ranges must come from a preflop solve with
+  the same bonuses.
+- Needs §6's game definition, since the bonus terms are part of what names a
+  solve.
+
 ## Known limits
 
 - **Preflop ranks hands by raw equity.** One realization factor per position
