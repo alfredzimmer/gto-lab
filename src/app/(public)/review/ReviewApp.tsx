@@ -9,7 +9,17 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CardChip, Label, Panel, Stat } from "@/components/study/terminal";
-import { describeLine } from "@/lib/gto/preflop";
+import {
+  type PreflopTree,
+  actionLabels,
+  describeLine,
+  loadPreflopTree,
+} from "@/lib/gto/preflop";
+import {
+  type PreflopReview,
+  reviewPreflop,
+  reviewTotals,
+} from "@/lib/review/preflop-review";
 import { type ParsedHand, parsePokerStars } from "@/lib/review/pokerstars";
 import { type Results, results } from "@/lib/review/results";
 import { allHands, clearHands, importHands } from "@/lib/review/store";
@@ -189,6 +199,61 @@ function ResultsChart({ r }: { r: Results }) {
   );
 }
 
+const VERDICT_CLS = {
+  best: "text-accent",
+  ok: "text-ink",
+  mistake: "text-[#ff7a8a]",
+} as const;
+
+/** The hero's preflop decisions in a hand, graded. */
+function PreflopVerdict({
+  tree,
+  review,
+}: {
+  tree: PreflopTree | null;
+  review: PreflopReview | undefined;
+}) {
+  if (!tree || !review) return <span className="text-ink-3">—</span>;
+  if (!review.decisions.length)
+    return (
+      <span className="text-ink-3" title={review.stopped ?? undefined}>
+        {review.stopped ? "not in the solved tree" : "—"}
+      </span>
+    );
+  return (
+    <span className="flex flex-col">
+      {review.decisions.map((d) => {
+        const labels = actionLabels(tree, d.tokens, d.node);
+        const g = d.grade;
+        const text =
+          g.verdict === "best"
+            ? "Best"
+            : g.verdict === "ok"
+              ? "In the mix"
+              : "Mistake";
+        return (
+          <span
+            key={d.tokens.join(" ")}
+            title={`${labels[d.action]}${d.approx ? " (nearest solved size)" : ""}: the solver plays this hand that way ${(g.freq * 100).toFixed(0)}% of the time${review.offStack ? ". Stacks differ from the solved 100bb." : ""}`}
+          >
+            <span className={VERDICT_CLS[g.verdict]}>{text}</span>
+            {g.evLoss !== undefined && g.evLoss >= 0.005 && (
+              <span className="text-ink-2"> · −{g.evLoss.toFixed(2)} bb</span>
+            )}
+            {g.verdict !== "best" && (
+              <span className="text-ink-3">
+                {" "}
+                · prefers {labels[g.best].replace(/\s*\(.*\)$/, "")}
+              </span>
+            )}
+            {d.approx && <span className="text-ink-3"> · approx</span>}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 export default function ReviewApp() {
   const [hands, setHands] = useState<ParsedHand[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -232,6 +297,21 @@ export default function ReviewApp() {
 
   const r = useMemo(() => (hands ? results(hands) : null), [hands]);
 
+  // Preflop decisions graded against the solved strategy.
+  const [tree, setTree] = useState<PreflopTree | null>(null);
+  useEffect(() => {
+    loadPreflopTree()
+      .then(setTree)
+      .catch(() => setTree(null));
+  }, []);
+  const reviews = useMemo(() => {
+    const m = new Map<string, PreflopReview>();
+    if (tree && hands)
+      for (const h of hands) m.set(h.key, reviewPreflop(tree, h));
+    return m;
+  }, [tree, hands]);
+  const totals = useMemo(() => reviewTotals([...reviews.values()]), [reviews]);
+
   return (
     <div className="flex flex-col min-h-[calc(100vh-var(--header-h))]">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 border-b border-line bg-surface-1">
@@ -251,6 +331,20 @@ export default function ReviewApp() {
               label="Non-showdown"
               value={`${r.nonShowdown.toFixed(1)} bb`}
             />
+            {totals.decisions > 0 && (
+              <>
+                <Stat
+                  label="Preflop mistakes"
+                  value={`${totals.mistakes} / ${totals.decisions}`}
+                  title="Your preflop decisions the solved strategy takes under 15% of the time"
+                />
+                <Stat
+                  label="Preflop EV lost"
+                  value={`${totals.evLost.toFixed(2)} bb`}
+                  title="bb lost against the solver's own play of your hands, preflop"
+                />
+              </>
+            )}
           </>
         )}
       </div>
@@ -339,6 +433,7 @@ export default function ReviewApp() {
                       <th className="px-2 py-1 font-normal">Pos</th>
                       <th className="px-2 py-1 font-normal">Hand</th>
                       <th className="px-2 py-1 font-normal">Preflop</th>
+                      <th className="px-2 py-1 font-normal">Preflop review</th>
                       <th className="px-2 py-1 font-normal">Board</th>
                       <th className="px-3 py-1 font-normal text-right">Net</th>
                     </tr>
@@ -367,6 +462,12 @@ export default function ReviewApp() {
                           </td>
                           <td className="px-2 py-1 text-ink-2">
                             {describeLine(h.preflop)}
+                          </td>
+                          <td className="px-2 py-1">
+                            <PreflopVerdict
+                              tree={tree}
+                              review={reviews.get(h.key)}
+                            />
                           </td>
                           <td className="px-2 py-1 font-mono text-ink-2">
                             {h.board || "—"}
