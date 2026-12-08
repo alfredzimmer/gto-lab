@@ -6,13 +6,15 @@ Usage:
 
 For each (spot, flop) it runs the native solver on the spot's preflop ranges
 and writes public/data/postflop/<spot>/<flop>.json with every flop decision:
-per-hand strategies (3 decimals), each player's starting weights, and the
-measured exploitability. Files are written as each solve finishes, and an
+per-hand strategies (3 decimals), each player's starting weights, the
+measured exploitability, and the game it was solved in (`game`, `game_hash`:
+see poker_solver/game.py) with the solver version. Files are written as each solve finishes, and an
 index.json lists everything available. Existing files are skipped unless
 --force.
 """
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -23,6 +25,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from poker_solver.game import game_definition, game_hash  # noqa: E402
 from poker_solver.postflop import native  # noqa: E402
 from poker_solver.postflop.cards import COMBOS, card_str, parse_board  # noqa: E402
 from poker_solver.preflop.classes import to_combos  # noqa: E402
@@ -50,6 +53,7 @@ def _entry(d: dict) -> dict:
         "flop": d["flop"],
         "matchup": d["spot"]["matchup"],
         "pct_pot": d["exploitability_pct_pot"],
+        **({"game_hash": d["game_hash"]} if "game_hash" in d else {}),
     }
 
 
@@ -70,7 +74,21 @@ def write_index(new: dict | None = None):
     path.write_text(json.dumps(entries, separators=(",", ":")))
 
 
-def solve(spot: dict, flop: str, iters: int, tree: dict, compress: bool = False) -> dict:
+def solver_info() -> dict:
+    """The native solver's crate version and a hash of its sources: which
+    code produced a solve (kept next to the game, not hashed into it)."""
+    crate = native.CRATE
+    version = next(
+        (ln.split('"')[1] for ln in (crate / "Cargo.toml").read_text().splitlines() if ln.startswith("version")),
+        None,
+    )
+    h = hashlib.sha256()
+    for f in sorted((crate / "src").rglob("*.rs")):
+        h.update(f.read_bytes())
+    return {"name": "postflop-rs", "version": version, "source": h.hexdigest()[:12]}
+
+
+def solve(spot: dict, flop: str, iters: int, tree: dict, preflop_config: dict, compress: bool = False) -> dict:
     ranges = (
         to_combos(np.array(spot["ranges"]["oop"])),
         to_combos(np.array(spot["ranges"]["ip"])),
@@ -83,7 +101,11 @@ def solve(spot: dict, flop: str, iters: int, tree: dict, compress: bool = False)
     last = res["exploitability"][-1]
     hands = [[f"{card_str(COMBOS[c][0])}{card_str(COMBOS[c][1])}" for c in hs] for hs in res["hands"]]
     weights = [_r([ranges[p][c] for c in res["hands"][p]], 4) for p in (0, 1)]
+    game = game_definition(spot, preflop_config, tree, (spot["ranges"]["oop"], spot["ranges"]["ip"]))
     return {
+        "game": game,
+        "game_hash": game_hash(game),
+        "solver": solver_info(),
         "spot": {k: spot[k] for k in ("id", "matchup", "pot_type", "oop", "ip", "pot", "stack")},
         "flop": flop,
         "bet_tree": tree,
@@ -142,7 +164,8 @@ def main():
     # can't land on different machines and be solved twice.
     unique = list(dict.fromkeys(canon_name(f) for f in flops))
     flops = unique[shard_i::shard_n]
-    spots = {s["id"]: s for s in json.loads(PREFLOP.read_text())["spots"]}
+    preflop = json.loads(PREFLOP.read_text())
+    spots = {s["id"]: s for s in preflop["spots"]}
     tree = json.loads(Path(args.tree).read_text())
     write_index()  # also repairs a missing or stale index when nothing new is solved
     for sid in args.spots:
@@ -160,7 +183,7 @@ def main():
             dst = existing.get(canon, OUT / sid / f"{canon}.json")
             existing[canon] = dst
             print(f"== {sid} on {canon}", flush=True)
-            data = solve(spot, canon, args.iters, tree, compress=args.compress)
+            data = solve(spot, canon, args.iters, tree, preflop["config"], compress=args.compress)
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(json.dumps(data, separators=(",", ":")))
             write_index(data)
