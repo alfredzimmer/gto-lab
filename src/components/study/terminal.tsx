@@ -346,7 +346,7 @@ export function RangeGrid({
         >
           {cell.probs && (
             <span
-              className="absolute inset-x-0 bottom-0 flex"
+              className="absolute inset-x-0 bottom-0 flex flex-row-reverse"
               style={{ height: `${Math.max(cell.weight, 0.04) * 100}%` }}
             >
               {cell.probs.map((p, i) =>
@@ -510,7 +510,7 @@ function MixBar({
   actions: GridAction[];
 }) {
   return (
-    <span className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+    <span className="flex flex-row-reverse h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
       {probs.map((p, i) =>
         p > 0.001 ? (
           <span
