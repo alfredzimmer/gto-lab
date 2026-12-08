@@ -506,8 +506,8 @@ export default function StudyApp() {
     () => (tree ? preReach(tree, pre) : null),
     [tree, pre],
   );
-  // Flop ranges for this pot: solved, or typical where the solved one is
-  // degenerate (practical.ts).
+  // Flop ranges for this pot: solved, or typical for a cold-caller
+  // (practical.ts).
   const spotR = useMemo(
     () =>
       tree && spot && pReach
@@ -1115,14 +1115,14 @@ export default function StudyApp() {
         : "Preflop";
   const resolved = streets.length > 1;
 
-  // A pot the solved strategy (almost) never reaches: say which range the
-  // flop uses instead, for the whole hand.
+  // A cold-caller's flop range is typical, not solved: say so for the whole
+  // hand.
   const typicalNotice =
     spotR?.practical.length && (phase === "pick" || phase === "post")
       ? spotR.practical
           .map(
             (x) =>
-              `The solved preflop strategy almost never has ${x.position} here (${x.solvedCombos.toFixed(1)} combos): it 3-bets or folds instead, partly because the preflop model has no overcalls. To keep the pot studyable, ${x.position} uses a typical range: ${x.text}. That range is not from the solver.`,
+              `${x.position} uses a typical range: ${x.text}. That range is not from the solver. The preflop model has no overcalls, so its cold-calls are distorted: it 3-bets strong hands and flats ${x.solvedCombos < 20 ? `almost nothing (${x.solvedCombos.toFixed(1)} combos)` : `only leftovers (${x.solvedCombos.toFixed(0)} combos)`}.`,
           )
           .join(" ")
       : null;
