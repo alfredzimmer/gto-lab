@@ -11,6 +11,8 @@ import {
   preflopGrid,
   reachAlong,
   stateAt,
+  studyLink,
+  validLine,
 } from "./preflop";
 
 const data = JSON.parse(
@@ -155,5 +157,19 @@ describe("review regressions", () => {
     const sb = stateAt(tree, folds(4));
     if (sb.kind === "decision")
       expect(toCallAt(tree, folds(4), sb.node)).toBe(0.5);
+  });
+});
+
+describe("study links", () => {
+  test("validLine keeps the longest prefix the tree has", () => {
+    const line = ["UTG:f", "HJ:f", "CO:f", "BTN:r2.5", "SB:f", "BB:c"];
+    expect(validLine(tree, line)).toEqual(line);
+    expect(validLine(tree, ["UTG:f", "HJ:r9", "CO:f"])).toEqual(["UTG:f"]);
+    expect(validLine(tree, ["HJ:f"])).toEqual([]); // UTG acts first
+  });
+  test("studyLink encodes the line", () => {
+    expect(studyLink(["UTG:f", "HJ:r2.5"])).toBe(
+      "/study?line=UTG%3Af%20HJ%3Ar2.5",
+    );
   });
 });
