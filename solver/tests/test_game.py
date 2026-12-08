@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from add_game_block import solved_from, with_game  # noqa: E402
 
+from poker_solver.postflop.cards import parse_card  # noqa: E402
+from poker_solver.preflop.classes import _class_of  # noqa: E402
+
 PREFLOP = json.loads((ROOT / "poker_solver/preflop/preflop_6max.json").read_text())
 TREE = json.loads((ROOT / "poker_solver/postflop/library_tree.json").read_text())
 SPOT = next(s for s in PREFLOP["spots"] if s["id"] == "BTN-r2.5_BB-c")
@@ -52,18 +55,35 @@ def test_ranges_hash_ignores_precision_beyond_the_files():
     assert ranges_hash(a, a) != ranges_hash(a + 1e-3, a)
 
 
+def _class_ranges(d: dict) -> tuple[np.ndarray, np.ndarray]:
+    """The 169 class weights a library file was solved from, read back from
+    its per-combo weights (every combo of a class has the class's weight)."""
+    out = []
+    for p in (0, 1):
+        w = np.zeros(169)
+        for h, x in zip(d["hands"][p], d["weights"][p]):
+            w[_class_of(parse_card(h[:2]), parse_card(h[2:]))] = x
+        out.append(w)
+    return out[0], out[1]
+
+
 def test_backfill_matches_what_a_fresh_build_writes():
     """Backfilling a library file gives the same game as building it from the
-    checked-in preflop ranges, and refuses ranges the file wasn't solved
-    from."""
+    ranges it was solved from (its stored hash), and refuses ranges the file
+    wasn't solved from. The file's own ranges are used: the checked-in
+    preflop solution may have moved on since the library was solved."""
     f = ROOT.parent / "public/data/postflop/BTN-r2.5_BB-c/Kh7d2c.json"
     d = json.loads(f.read_text())
+    stored = d.pop("game_hash")
     d.pop("game", None)
-    d.pop("game_hash", None)
     d.pop("solver", None)
-    assert solved_from(d, RANGES)
-    assert not solved_from(d, (RANGES[0], RANGES[1] * 0.9))
-    back = with_game(d, PREFLOP)
-    fresh = _game(bet_tree=d["bet_tree"])
-    assert back["game"] == fresh and back["game_hash"] == game_hash(fresh)
-    assert with_game(back, PREFLOP) is back  # idempotent
+    ranges = _class_ranges(d)
+    assert solved_from(d, ranges)
+    assert not solved_from(d, (ranges[0], ranges[1] * 0.9))
+    spot = next(s for s in PREFLOP["spots"] if s["id"] == d["spot"]["id"])
+    spot = {**spot, "ranges": {"oop": list(ranges[0]), "ip": list(ranges[1])}}
+    preflop = {**PREFLOP, "spots": [spot]}
+    back = with_game(d, preflop)
+    fresh = game_definition(d["spot"], PREFLOP["config"], d["bet_tree"], ranges)
+    assert back["game"] == fresh and back["game_hash"] == game_hash(fresh) == stored
+    assert with_game(back, preflop) is back  # idempotent

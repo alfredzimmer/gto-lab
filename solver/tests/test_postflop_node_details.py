@@ -66,3 +66,32 @@ def test_hands_that_never_get_there_have_no_ev():
 def test_details_off_by_default():
     out = _solve(iters=5)
     assert "ev" not in out["nodes"][0] and "equity" not in out["nodes"][0]
+
+
+def test_probe_scores_hands_outside_the_range():
+    # Probe the in-position player with every combo: those in its range get
+    # their best-response value (never below the equilibrium EV), the rest a
+    # finite EV and equity of their own. The solve itself is unchanged.
+    out = native.solve(RIVER, RANGES, 10, 45, 100, report_every=50, node_details=True, probe=(1, np.ones(1326)))
+    plain = _details(iters=100)
+    assert out["nodes"][0]["ev"] == plain["nodes"][0]["ev"]
+    pr = out["probe"]
+    assert pr["player"] == 1 and len(pr["hands"]) > len(out["hands"][1])
+    probe_ev = dict(zip(pr["hands"], pr["ev"]))
+    for c, ev in zip(out["hands"][1], out["nodes"][0]["ev"][1]):
+        assert probe_ev[c] >= ev - 1e-4
+    outside = [i for i, c in enumerate(pr["hands"]) if c not in set(out["hands"][1])]
+    assert all(np.isfinite(pr["ev"][i]) and 0 <= pr["equity"][i] <= 1 for i in outside)
+
+
+def test_probes_score_both_players():
+    # One probe per player in `probes` gives each player's results, the same
+    # as probing that player alone; two probes for one player are refused.
+    both = native.solve(RIVER, RANGES, 10, 45, 100, report_every=50, probes=[(0, np.ones(1326)), (1, np.ones(1326))])
+    assert "probe" not in both and [p["player"] for p in both["probes"]] == [0, 1]
+    for p in (0, 1):
+        alone = native.solve(RIVER, RANGES, 10, 45, 100, report_every=50, probe=(p, np.ones(1326)))["probe"]
+        assert both["probes"][p]["hands"] == alone["hands"]
+        np.testing.assert_allclose(both["probes"][p]["ev"], alone["ev"], atol=1e-5)
+    with pytest.raises(RuntimeError, match="two probes"):
+        native.solve(RIVER, RANGES, 10, 45, 10, probe=(1, np.ones(1326)), probes=[(1, np.ones(1326))])

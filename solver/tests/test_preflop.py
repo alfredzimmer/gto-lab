@@ -158,6 +158,84 @@ def test_web_export_is_in_sync():
     assert actual == expected
 
 
+def test_class_realization_reduces_to_constants(tmp_path):
+    """A fit whose factors equal the constants gives the same payoffs; a
+    class with no data takes its side's mean; other pot types are scaled."""
+    import json
+
+    r_oop = [0.88] * 169
+    r_oop[IDX["72o"]] = None  # no data: falls back to the mean
+    fit = {"pot_type": "srp", "R": {"ip": [1.08] * 169, "oop": r_oop}, "mean": {"ip": 1.08, "oop": 0.88}}
+    (tmp_path / "fit.json").write_text(json.dumps(fit))
+    cfg = PreflopConfig(**{**HU_PUSH_FOLD, "stack": 20.0})
+    plain = PreflopSolver(cfg)
+    fitted = PreflopSolver(PreflopConfig(**{**HU_PUSH_FOLD, "stack": 20.0, "class_realization": str(tmp_path / "fit.json")}))
+    # Same tree, built in the same order: compare terminal by terminal.
+    assert len(plain._payoff) == len(fitted._payoff) > 0
+    for (u, v), (x, y) in zip(plain._payoff.values(), fitted._payoff.values()):
+        np.testing.assert_allclose(x, u, rtol=1e-12)
+        np.testing.assert_allclose(y, v, rtol=1e-12)
+    ip, oop = fitted.realization("3bp")
+    np.testing.assert_allclose(ip, 1.04)
+    np.testing.assert_allclose(oop, 0.94)
+
+
+def test_class_realization_picks_the_fit_for_the_openers_role(tmp_path):
+    """Single-raised pots use the fit made for their opener's role (in or out
+    of position), else the constants; other pot types use the first fit."""
+    import json
+
+    def fit(name, opener_ip, r_ip, r_oop):
+        d = {"pot_type": "srp", "opener_ip": opener_ip, "R": {"ip": [r_ip] * 169, "oop": [r_oop] * 169}, "mean": {"ip": r_ip, "oop": r_oop}}
+        (tmp_path / name).write_text(json.dumps(d))
+        return str(tmp_path / name)
+
+    btn = fit("btn.json", True, 1.2, 0.8)
+    sb = fit("sb.json", False, 1.1, 0.9)
+    legacy = fit("legacy.json", None, 1.3, 0.7)
+    cfg = {**HU_PUSH_FOLD, "stack": 20.0}
+
+    def check(solver, opener_ip, want):
+        ip, oop = solver.realization("srp", opener_ip=opener_ip)
+        np.testing.assert_allclose(np.broadcast_to(ip, (169,)), want[0])
+        np.testing.assert_allclose(np.broadcast_to(oop, (169,)), want[1])
+
+    both = PreflopSolver(PreflopConfig(**cfg, class_realization=(btn, sb)))
+    check(both, True, (1.2, 0.8))
+    check(both, False, (1.1, 0.9))
+    np.testing.assert_allclose(both.realization("3bp")[0], 1.2 * 1.04 / 1.08)
+
+    only_btn = PreflopSolver(PreflopConfig(**cfg, class_realization=btn))
+    check(only_btn, False, (1.08, 0.88))  # no fit for the role: constants
+
+    # A fit for the role beats one without a role, whatever the order.
+    mixed = PreflopSolver(PreflopConfig(**cfg, class_realization=(legacy, sb)))
+    check(mixed, False, (1.1, 0.9))
+    check(mixed, True, (1.3, 0.7))
+
+
+def test_class_realization_prefers_the_fit_for_the_exact_pot(tmp_path):
+    """A fit whose spot names the pot's opener and caller beats a fit that
+    only matches the opener's role; other pots of that role keep the role
+    fit."""
+    import json
+
+    def fit(name, spot, r_ip, r_oop):
+        d = {"spot": spot, "pot_type": "srp", "opener_ip": True, "R": {"ip": [r_ip] * 169, "oop": [r_oop] * 169}, "mean": {"ip": r_ip, "oop": r_oop}}
+        (tmp_path / name).write_text(json.dumps(d))
+        return str(tmp_path / name)
+
+    btn = fit("btn.json", "BTN-r2.5_BB-c", 1.2, 0.8)
+    utg = fit("utg.json", "UTG-r2.5_BB-c", 1.05, 0.95)
+    s = PreflopSolver(PreflopConfig(**{**HU_PUSH_FOLD, "stack": 20.0}, class_realization=(btn, utg)))
+    ip, oop = s.realization("srp", opener_ip=True, pair=("UTG", "BB"))
+    np.testing.assert_allclose((ip[0], oop[0]), (1.05, 0.95))
+    ip, oop = s.realization("srp", opener_ip=True, pair=("CO", "BB"))
+    np.testing.assert_allclose((ip[0], oop[0]), (1.2, 0.8))
+    ip, oop = s.realization("srp", opener_ip=True)
+    np.testing.assert_allclose((ip[0], oop[0]), (1.2, 0.8))
+
+
 def test_action_values_are_bb_evs_consistent_with_the_game_value():
     """Per-class action EVs at the root, averaged by the strategy and the
     class prior, give the first player's EV; folding first in is worth

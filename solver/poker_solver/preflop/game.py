@@ -24,7 +24,8 @@ Terminals:
 - "allin": heads-up all-in, settled by preflop equity.
 - "called": heads-up pot that goes to the flop. Its value is the
   equity-realization model: in-position share = e*R_ip / (e*R_ip + (1-e)*R_oop).
-  The R factors are placeholders until they are fitted from postflop solves.
+  R is one constant per pot type and position, or per hand class when
+  `class_realization` names a fit from postflop solves.
 """
 
 from dataclasses import dataclass, field
@@ -49,6 +50,15 @@ class PreflopConfig:
         ("3bp", 1.04, 0.94),
         ("4bp", 1.0, 1.0),
     )
+    # Per-class factors fitted from postflop solves
+    # (scripts/fit_realization.py): a path, or several. A fit made by a
+    # recent fit_realization.py records whether the opener was in position
+    # ("opener_ip"); single-raised pots then use the fit whose role matches
+    # (opener in position, e.g. BTN vs BB; or out of position, e.g. SB vs
+    # BB), and the constants when none does. 3-bet and 4-bet pots, and fits
+    # without a role, use the first fit by position, its shape scaled by the
+    # ratio of their constants to the fitted pot type's. None = constants.
+    class_realization: str | tuple[str, ...] | None = None
 
     def blind(self, pos: str) -> float:
         return dict(self.blinds).get(pos, 0.0)
