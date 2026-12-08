@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 const NAV = [
   { name: "Study", href: "/study" },
   { name: "Train", href: "/train" },
+  { name: "Review", href: "/review" },
 ] as const;
 
 export default function Header() {
