@@ -57,10 +57,11 @@ describe("spotRanges", () => {
     expect(sb.practical[0].position).toBe("SB");
     expect(sb.practical[0].solvedCombos).toBeLessThan(MIN_COMBOS);
     expect(sb.ranges[0]).toBe(sb.practical[0].weights); // SB is out of position
-    const btn = rangesOf("CO-r2.5_BTN-c");
-    expect(btn.practical.map((x) => x.position)).toEqual(["BTN"]);
+    // HJ never flats UTG in the solution (0 combos).
+    const hj = rangesOf("UTG-r2.5_HJ-c");
+    expect(hj.practical.map((x) => x.position)).toEqual(["HJ"]);
     // Squeezed and calling: the top of the flat range only.
-    const sq = rangesOf("CO-r2.5_BTN-c_BB-r12.5_BTN-c").practical[0];
-    expect(sq.text).toBe("99, 88, AJs, KQs");
+    const sq = rangesOf("UTG-r2.5_HJ-c_BB-r12.5_HJ-c").practical[0];
+    expect(sq.text).toBe("TT, 99, 88, AQs, AJs, KQs");
   });
 });

@@ -123,8 +123,11 @@ In priority order.
   4. Iterate. New ranges change the postflop results, so refit until the
      factors settle.
 
-  **Status (2026-12-07): BTN near 42% once the caller's folded hands get
-  real factors; a 101-flop refit of both roles is running.**
+  **Status (2026-12-08): fitted factors for every opener are in the
+  checked-in preflop solution (UTG 16.0, HJ 19.2, CO 23.9, BTN 38.3,
+  SB 55.0% opens; BB folds 44% to a BTN open, was 12% with the
+  constants).** Fits are in `poker_solver/preflop/fits/` (BTN and SB vs BB
+  on 101 flops, CO / HJ / UTG vs BB on 20).
   The code is on the branch `feat/class-realization`, not merged yet.
   - `scripts/fit_realization.py` does step 1. It solves each flop natively
     with per-hand EVs and equities. Each flop is weighted by the share of
@@ -195,12 +198,35 @@ In priority order.
       SB opens 42.1%. That fit: SB mean 1.02 (76s 1.66, A2o 0.64, 22
       0.76), BB in position only 0.96 (A2o 0.47, 22 0.50) against the
       placeholder 1.08.
-  - Next:
-    1. Running (`solver/runs/realization/iter4/`): both roles on all 101
-       flops with both players probed, on the ranges of the "+ SB vs BB"
-       row above, then a preflop re-solve. About 12–13 h.
-    2. Iterate until the open % per position settles, then export the
-       preflop solution to the site (`export_preflop_web.py`).
+  - Iterations 4–5 (2026-12-07/08, `solver/runs/realization/iter4`,
+    `iter5`): both players probed, smoothed, refit on the last ranges.
+
+    | Fit | UTG | HJ | CO | BTN | SB | BB vs BTN fold |
+    |---|---|---|---|---|---|---|
+    | Constants (shipped until now) | 15.7 | 19.8 | 25.7 | 37.3 | 45.2 | 11.8 |
+    | iter4: BTN & SB vs BB, 101 flops | 15.0 | 19.3 | 23.8 | 38.3 | 55.0 | 44.3 |
+    | iter5: + CO / HJ / UTG vs BB, 20 flops | 16.0 | 19.2 | 23.9 | 38.3 | 55.0 | 44.3 |
+
+    BTN opens 76s, 87s, 97s, A5o and folds K6o; CO no longer opens small
+    suited connectors. Per-opener fits barely move anything: every opener
+    gets about 1.15 in position against BB's 0.71–0.77.
+  - Checked, not the cause of the remaining gaps (BTN a bit tight, SB
+    wide, CO tight):
+    - BB's measured factors are low against every opener, but they are what
+      our postflop solves say: on each flop the two players' range shares
+      sum to ~1, and BB's overall realization (~77%) is in the range
+      solver studies report against the button.
+    - The library tree's sizes: with a second turn size and three river
+      sizes plus all-in (`runs/realization/tree_sizes.json`), BB's mean
+      factor on Qc8c5d moved 0.849 → 0.844. A tree with two raises per
+      street doesn't fit in 24 GB (it swapped for 30 min without finishing
+      a flop); `fit_realization.py --tree` takes a tree for later tests.
+    - The preflop formula: per hand, the model's pot share is *more*
+      generous to BB's marginal hands than the solves (A2o 0.328 vs 0.245
+      measured; calling needs 0.273), so it doesn't explain the folds.
+  - Next: what's left is the preflop model itself — no overcalls or limps,
+    3-bet pots borrowing the single-raised shape, no rake. SB at 55%
+    (raise-only, no limp) is the most off.
 
   Only BTN vs BB single-raised pots have solved flops. Other pots need a
   few native solves each, or borrow the BTN vs BB factors by position.

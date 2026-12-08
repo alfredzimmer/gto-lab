@@ -107,14 +107,8 @@ describe("review regressions", () => {
   });
 
   test("untrained nodes are flagged by the solver export", () => {
-    const dead = stateAt(tree, [
-      "UTG:f",
-      "HJ:f",
-      "CO:r2.5",
-      "BTN:c",
-      "SB:r12.5",
-      "CO:f",
-    ]);
+    // HJ never flats UTG, so nobody reaches UTG's decision after a CO 3-bet.
+    const dead = stateAt(tree, ["UTG:r2.5", "HJ:c", "CO:r10", "UTG:f"]);
     expect(
       dead.kind === "decision" && !dead.node.trained && dead.node.rare,
     ).toBe(true);
