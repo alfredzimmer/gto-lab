@@ -7,6 +7,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Chip, VERDICT } from "./shared";
+import FlopTrainer from "./FlopTrainer";
 import {
   CardChip,
   Label,
@@ -40,38 +42,8 @@ import {
   trainerSpots,
 } from "@/lib/gto/trainer";
 
-const VERDICT: Record<Grade["verdict"], { text: string; cls: string }> = {
-  best: { text: "Best", cls: "text-accent" },
-  ok: { text: "In the mix", cls: "text-ink" },
-  mistake: { text: "Mistake", cls: "text-[#ff7a8a]" },
-};
-
-function Chip({
-  on,
-  onClick,
-  children,
-}: {
-  on: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={on}
-      onClick={onClick}
-      className={`h-7 px-2.5 rounded-chip border text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-        on
-          ? "border-accent text-ink bg-surface-2"
-          : "border-line-strong text-ink-2 hover:text-ink"
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-export default function TrainerApp() {
+/** Preflop mode: `mode` is the Preflop/Flop switch for the top bar. */
+function PreflopTrainer({ mode }: { mode: React.ReactNode }) {
   const [tree, setTree] = useState<PreflopTree | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [kinds, setKinds] = useState<SpotKind[]>([]);
@@ -179,6 +151,7 @@ export default function TrainerApp() {
           </span>
           <Label>6-max · 100bb · graded by the solver</Label>
         </div>
+        {mode}
         <Stat label="Hands" value={score.hands} />
         <Stat label="Best" value={pctOf(score.best)} />
         <Stat label="In the mix" value={pctOf(score.ok)} />
@@ -330,4 +303,21 @@ export default function TrainerApp() {
       )}
     </div>
   );
+}
+
+/** Preflop or flop drills, switched from the top bar. */
+export default function TrainerApp() {
+  const [flop, setFlop] = useState(false);
+  const mode = (
+    <fieldset className="flex gap-1.5">
+      <legend className="sr-only">Street</legend>
+      <Chip on={!flop} onClick={() => setFlop(false)}>
+        Preflop
+      </Chip>
+      <Chip on={flop} onClick={() => setFlop(true)}>
+        Flop
+      </Chip>
+    </fieldset>
+  );
+  return flop ? <FlopTrainer mode={mode} /> : <PreflopTrainer mode={mode} />;
 }

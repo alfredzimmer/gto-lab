@@ -163,7 +163,17 @@ export const OK_FREQ = 0.15;
  * takes it at least OK_FREQ of the time (a real part of the mix), else a
  * mistake.
  */
-export function grade(node: PreflopNode, cls: number, action: string): Grade {
+/** What grading needs from a decision: works for preflop and postflop nodes. */
+export interface GradableNode {
+  path: string;
+  actions: string[];
+  /** strategy[action][hand or class] */
+  strategy: number[][];
+  /** ev[action][hand or class] (preflop exports only) */
+  ev?: (number | null)[][];
+}
+
+export function grade(node: GradableNode, cls: number, action: string): Grade {
   const mix = node.strategy.map((row) => row[cls]);
   const k = node.actions.indexOf(action);
   if (k < 0) throw new Error(`no action ${action} at ${node.path}`);
