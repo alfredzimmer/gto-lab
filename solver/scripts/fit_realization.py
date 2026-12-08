@@ -163,12 +163,14 @@ def main():
     ap.add_argument("--f32", action="store_true", help="f32 regrets and strategy sums instead of 16-bit")
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--opener-probe-only", action="store_true", help="probe only the opener's folded hands (the caller's get no factor; reuses older caches)")
+    ap.add_argument("--tree", default=None, help="bet tree JSON (default: the library tree); part of the cache key")
     ap.add_argument("--no-smooth", action="store_true", help="write the raw factors as R instead of smoothing them toward a hand-shape model")
     ap.add_argument("--preflop", default=str(PREFLOP), help="preflop solution whose ranges to solve (refit iterations)")
     args = ap.parse_args()
 
     spot = {s["id"]: s for s in json.loads(Path(args.preflop).read_text())["spots"]}[args.spot]
-    tree = json.loads(LIBRARY_TREE.read_text())
+    tree_path = Path(args.tree) if args.tree else LIBRARY_TREE
+    tree = json.loads(tree_path.read_text())
     flops_from = args.flops_from or (args.spot if (FLOPS / args.spot).is_dir() else "BTN-r2.5_BB-c")
     solved = sorted(f.stem for f in (FLOPS / flops_from).glob("*.json"))
     if not solved:
@@ -203,6 +205,10 @@ def main():
     rhash = hashlib.sha1(np.concatenate(ranges).astype(np.float32).tobytes()).hexdigest()[:8]
     method = f"floor{args.floor}" if args.floor > 0 else ("probe" if args.opener_probe_only else "probe2")
     key = f"{method}_t{args.target}_i{args.iters}_r{rhash}" + ("" if args.f32 else "_c16") + ("" if po == 1 else "_oop")
+    if args.tree:
+        # Another tree solves another game: its own cache.
+        thash = hashlib.sha1(json.dumps(tree, sort_keys=True).encode()).hexdigest()[:8]
+        key += f"_tree{thash}"
     cache = CACHE / args.spot / key
     cache.mkdir(parents=True, exist_ok=True)
 
