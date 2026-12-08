@@ -36,6 +36,12 @@ def web_payload(d: dict) -> dict:
                 "trained": n["trained"],
                 "rare": n["rare"],
                 "strategy": [[round(p, 3) for p in row] for row in n["strategy"]],
+                # Per-action EVs (bb) for the trainer's EV-loss grading.
+                **(
+                    {"ev": [[None if v is None else round(v, 2) for v in row] for row in n["ev"]]}
+                    if n.get("ev")
+                    else {}
+                ),
             }
             for n in d["nodes"]
         ],

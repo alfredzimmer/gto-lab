@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 /** Task-first navigation. */
 const NAV = [
   { name: "Study", href: "/study" },
+  { name: "Train", href: "/train" },
   { name: "Review", href: "/review" },
 ] as const;
 

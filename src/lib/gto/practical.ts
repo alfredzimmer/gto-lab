@@ -1,23 +1,23 @@
 /**
- * Typical ranges for pots the solved preflop strategy almost never reaches.
+ * Typical ranges for cold-callers, whose solved ranges are distorted.
  *
  * The preflop model keeps every flop heads-up: players behind a flat call
  * can't overcall, and a flat caller is folded when the opener calls a
- * squeeze. That makes cold-calling expensive, so the equilibrium 3-bets or
- * folds: CO/HJ/BTN cold-calls of HJ/CO opens, and HJ/CO cold-calls of UTG,
- * come out at 0 combos, and SB flats the button with ~5 (KJo). Solving a flop
- * from such a range says nothing.
+ * squeeze. That makes cold-calling expensive, so the equilibrium 3-bets its
+ * strong hands and flats only leftovers, when it flats at all: CO/HJ/BTN
+ * cold-calls of HJ/CO opens come out at 0 combos, SB flats the button with
+ * ~5 (KJo), and BTN flats UTG with 58 combos of A9s, KJs, ATo, KQo and
+ * 22-66 (no TT, QJs, JTs), so UTG bets its whole range on JJT. Solving a
+ * flop from such a range says nothing.
  *
- * So when a player's solved range at a spot is under MIN_COMBOS, the flop
- * is solved with a typical cold-calling range for that seat instead, and the
- * page says so. These ranges are a modelling choice, not solver output; the
- * real fix is a preflop tree with overcalls (ROADMAP.md).
+ * So every cold-caller (anyone but the big blind flatting an open) gets a
+ * typical cold-calling range for its seat instead, and the page says so.
+ * The big blind's flat is a real defence and stays solved. These ranges are
+ * a modelling choice, not solver output; the real fix is a preflop tree
+ * with overcalls (ROADMAP.md).
  */
 
 import type { PreflopSpot } from "./preflop";
-
-/** Below this many weighted combos a solved range counts as degenerate. */
-export const MIN_COMBOS = 20;
 
 /** Cold-call (flat) range by the opener's seat, for an in-position caller. */
 const COLD_CALL: Record<string, string> = {
@@ -104,8 +104,9 @@ function template(spot: PreflopSpot, position: string): string | null {
   const open = tokens.find(([, a]) => a.startsWith("r"));
   if (!open) return null;
   const mine = tokens.filter(([p]) => p === position).map(([, a]) => a);
-  // A flat caller of the open: their first action is a call.
-  if (mine[0] !== "c") return null;
+  // A cold-caller of the open: their first action is a call, and they're not
+  // the big blind (whose flat is a solved defence).
+  if (mine[0] !== "c" || position === "BB") return null;
   const flat = position === "SB" ? SB_FLAT : COLD_CALL[open[0]];
   if (!flat) return null;
   // Then squeezed and calling it: continue with the top of the flat range.
@@ -118,7 +119,7 @@ function template(spot: PreflopSpot, position: string): string | null {
 
 /**
  * Each player's range for a flop solve in `spot`: the solved preflop range,
- * or a typical one where the solved range is degenerate (see the header).
+ * or a typical one for a cold-caller (see the header).
  */
 export function spotRanges(
   spot: PreflopSpot,
@@ -129,7 +130,6 @@ export function spotRanges(
   const ranges = ([spot.oop, spot.ip] as const).map((pos, side) => {
     const solved = reach[pos];
     const n = comboCount(solved, classes);
-    if (n >= MIN_COMBOS) return solved;
     const text = template(spot, pos);
     if (!text) return solved;
     const set = parseRange(text);

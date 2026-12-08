@@ -4,7 +4,8 @@ Usage:
   python scripts/solve_preflop.py --iters 2000 --out poker_solver/preflop/preflop_6max.json
 
 Output:
-- `nodes`: every decision (path, position, actions, strategy[action][169]).
+- `nodes`: every decision (path, position, actions, strategy[action][169],
+  ev[action][169] in bb).
 - `spots`: every heads-up pot that reaches the flop, with each player's range
   (169 class weights = probability of the class reaching that pot), the pot
   and effective stack. These feed the postflop spot library (Phase 4):
@@ -61,6 +62,8 @@ def main():
         r = reaches[id(d)]
         w = r[d.player] * PRIOR  # this player's range at the node
         least = min(float(r[q] @ PRIOR) for q in range(len(pos)))
+        trained = not bool(np.allclose(sigma, 1.0 / len(d.actions), atol=1e-9))
+        ev = s.action_values(d, r) if trained else None
         nodes.append(
             {
                 "path": d.path,
@@ -68,7 +71,7 @@ def main():
                 "actions": d.actions,
                 # Untrained: no opponent ever reaches the node, so regrets stay
                 # 0 and the "strategy" is the exact uniform placeholder.
-                "trained": not bool(np.allclose(sigma, 1.0 / len(d.actions), atol=1e-9)),
+                "trained": trained,
                 # Rare: some player takes this line with < REACHED of their
                 # hands (same rule as the spots' "rare" flag); trained but
                 # on very little mass, so noisier.
@@ -76,6 +79,17 @@ def main():
                 # how often each action is taken by the range that gets here
                 "frequency": _r(sigma @ w / max(float(w.sum()), 1e-12)),
                 "strategy": [_r(row) for row in sigma],
+                # ev[action][class]: bb net for the hand if the player takes
+                # that action, everyone following the strategy afterwards
+                # (null where the class can't be here; untrained nodes: null).
+                # Only for classes the player brings here (own reach >= 0.5%,
+                # the web's IN_RANGE): elsewhere the strategy is a placeholder.
+                "ev": None
+                if ev is None
+                else [
+                    [None if not np.isfinite(v) or r[d.player][c] < 0.005 else round(float(v), 4) for c, v in enumerate(row)]
+                    for row in ev
+                ],
             }
         )
 

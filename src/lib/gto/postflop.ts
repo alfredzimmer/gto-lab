@@ -36,6 +36,15 @@ export interface PostflopNode {
 }
 
 export interface PostflopSolution {
+  /**
+   * The game this solve belongs to (solver/poker_solver/game.py): format,
+   * rake, pot, a hash of the class ranges, bet tree, side game. Library
+   * files carry it; a solve is keyed by (game_hash, flop).
+   */
+  game?: Record<string, unknown>;
+  game_hash?: string;
+  /** which solver code produced it (source null: before it was recorded) */
+  solver?: { name: string; version: string | null; source: string | null };
   spot: {
     id: string;
     matchup: string;
