@@ -104,7 +104,7 @@ export default function TrainerApp() {
       if (!hand || answer) return;
       const g = grade(hand.spot.node, hand.cls, action);
       setAnswer({ action, g });
-      setScore((s) => addToScore(s, g.verdict));
+      setScore((s) => addToScore(s, g.verdict, g.evLoss ?? 0));
     },
     [hand, answer],
   );
@@ -184,6 +184,11 @@ export default function TrainerApp() {
         <Stat label="In the mix" value={pctOf(score.ok)} />
         <Stat label="Mistakes" value={pctOf(score.mistakes)} />
         <Stat label="Streak" value={score.streak} />
+        <Stat
+          label="EV lost"
+          value={`${score.evLost.toFixed(2)} bb`}
+          title="Total bb lost against the solver's own play of each hand"
+        />
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {SPOT_KINDS.map((k) => (
             <Chip
@@ -258,8 +263,15 @@ export default function TrainerApp() {
                       <Swatch color={colors[a]} />
                       <span className="relative text-ink">{labels[a]}</span>
                       {answer && (
-                        <span className="relative ml-auto font-mono tabular-nums text-ink-2">
-                          {(answer.g.mix[i] * 100).toFixed(0)}%
+                        <span className="relative ml-auto flex gap-3 font-mono tabular-nums text-ink-2">
+                          {answer.g.evs?.[i] != null && (
+                            <span title="EV of this action for the hand (bb)">
+                              {answer.g.evs[i]?.toFixed(2)} bb
+                            </span>
+                          )}
+                          <span className="w-9 text-right">
+                            {(answer.g.mix[i] * 100).toFixed(0)}%
+                          </span>
                         </span>
                       )}
                     </button>
@@ -280,6 +292,9 @@ export default function TrainerApp() {
                       {(answer.g.freq * 100).toFixed(0)}% of the time
                       {answer.g.verdict !== "best" &&
                         `; it prefers ${labels[answer.g.best]}`}
+                      {answer.g.evLoss !== undefined &&
+                        answer.g.evLoss >= 0.005 &&
+                        ` — you lose ${answer.g.evLoss.toFixed(2)} bb`}
                       .
                     </span>
                   </p>

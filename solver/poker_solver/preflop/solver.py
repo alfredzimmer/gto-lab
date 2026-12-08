@@ -61,11 +61,14 @@ class PreflopSolver:
 
     # ---------- values ----------
 
-    def _terminal(self, t: Terminal, p, reach):
+    def _terminal(self, t: Terminal, p, reach, unit: bool = False):
+        """p's counterfactual value per class at terminal t. `unit`: every
+        payoff is 1, which gives the counterfactual reach (see
+        action_values)."""
         mass = [float(reach[q] @ PRIOR) for q in range(self.n)]
         a, b = t.pair
         if t.kind == "fold":
-            u = (t.pot if t.winner == p else 0.0) - t.contrib[p]
+            u = 1.0 if unit else (t.pot if t.winner == p else 0.0) - t.contrib[p]
             if p in t.pair:
                 q = b if p == a else a
                 rest = np.prod([mass[r] for r in range(self.n) if r not in (p, q)])
@@ -79,9 +82,12 @@ class PreflopSolver:
             # agrees on how often this terminal is reached (zero-sum holds).
             joint_mass = float(reach[a] @ self.joint @ reach[b])
             rest = np.prod([mass[r] for r in range(self.n) if r not in (p, a, b)])
-            return PRIOR * (-t.contrib[p]) * joint_mass * rest
+            return PRIOR * (1.0 if unit else -t.contrib[p]) * joint_mass * rest
         q = b if p == a else a
-        m = self._payoff[id(t)][0 if p == a else 1]
+        if unit:
+            m = self.joint if p == a else self.joint.T
+        else:
+            m = self._payoff[id(t)][0 if p == a else 1]
         rest = np.prod([mass[r] for r in range(self.n) if r not in (p, q)])
         return rest * (m @ reach[q])
 
@@ -124,9 +130,9 @@ class PreflopSolver:
     def average_strategy(self, node: Decision) -> np.ndarray:
         return _regret_match(self.strat_sum[id(node)])
 
-    def _value(self, node, p, reach, br):
+    def _value(self, node, p, reach, br, unit: bool = False):
         if isinstance(node, Terminal):
-            return self._terminal(node, p, reach)
+            return self._terminal(node, p, reach, unit)
         a = node.player
         sigma = self.average_strategy(node)
         vals = []
@@ -134,7 +140,7 @@ class PreflopSolver:
             r = list(reach)
             if a != p:
                 r[a] = reach[a] * sigma[k]
-            vals.append(self._value(child, p, r, br))
+            vals.append(self._value(child, p, r, br, unit))
         vals = np.array(vals)
         if a != p:
             return vals.sum(axis=0)
@@ -145,6 +151,19 @@ class PreflopSolver:
         or when that player alone best-responds."""
         ones = [np.ones(169) for _ in range(self.n)]
         return np.array([self._value(self.root, p, ones, br).sum() for p in range(self.n)])
+
+    def action_values(self, node: Decision, reach: list[np.ndarray]) -> np.ndarray:
+        """EV (bb, net for the hand, blinds included) of each action at
+        `node` per class of the acting player, everyone playing the average
+        strategy afterwards. `reach`: every player's own reach at the node
+        (see reaches). Counterfactual values divided by the class's
+        counterfactual reach; nan where the class never meets this node
+        (e.g. opponents' ranges block it entirely)."""
+        p = node.player
+        cf = np.array([self._value(child, p, reach, False) for child in node.children])
+        norm = self._value(node, p, reach, False, unit=True)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(norm > 1e-15, cf / norm, np.nan)
 
     def nash_conv(self) -> dict:
         v, b = self.values(False), self.values(True)
