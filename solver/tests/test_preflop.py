@@ -234,3 +234,24 @@ def test_class_realization_prefers_the_fit_for_the_exact_pot(tmp_path):
     np.testing.assert_allclose((ip[0], oop[0]), (1.2, 0.8))
     ip, oop = s.realization("srp", opener_ip=True)
     np.testing.assert_allclose((ip[0], oop[0]), (1.2, 0.8))
+
+
+def test_action_values_are_bb_evs_consistent_with_the_game_value():
+    """Per-class action EVs at the root, averaged by the strategy and the
+    class prior, give the first player's EV; folding first in is worth
+    exactly minus the blind posted (0 for UTG)."""
+    from poker_solver.preflop.classes import PRIOR
+
+    s = PreflopSolver(PreflopConfig(**{**HU_PUSH_FOLD, "stack": 20.0}))
+    s.run(300)
+    root = s.root
+    reach = s.reaches()[id(root)]
+    ev = s.action_values(root, reach)
+    sigma = s.average_strategy(root)
+    p = root.player
+    k_fold = root.actions.index("f")
+    blind = s.cfg.blind(s.cfg.positions[p])
+    np.testing.assert_allclose(ev[k_fold], -blind, atol=1e-9)
+    want = s.values()[p]
+    got = float(((sigma * ev).sum(axis=0) * PRIOR).sum() / PRIOR.sum())
+    np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-9)
