@@ -7,8 +7,9 @@
  * text next to a swatch, so colour is never the only signal.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type EquityCurve, pointAt } from "@/lib/gto/equity-chart";
+import type { RangeStats } from "@/lib/gto/postflop";
 
 /* ---------- primitives ---------- */
 
@@ -774,6 +775,10 @@ export interface EquitySeries {
   name: string;
   color: string;
   curve: EquityCurve;
+  /** range summary beside the chart (rangeStats) */
+  stats?: RangeStats;
+  /** "OOP" / "IP" */
+  role?: string;
 }
 
 const EQ_W = 360;
@@ -817,136 +822,222 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
           </span>
         ))}
       </div>
-      <div className="relative">
-        <svg
-          viewBox={`0 0 ${EQ_W} ${EQ_H}`}
-          className="w-full h-auto select-none"
-          role="img"
-          aria-label={`Equity distribution. ${series
-            .map(
-              (s) =>
-                `${s.name}: average ${pct(s.curve.avg)}, ${pct(s.curve.nuts)} of range above 80%`,
-            )
-            .join("; ")}.`}
-          onMouseMove={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            const x = ((e.clientX - r.left) / r.width) * EQ_W;
-            setHoverX(Math.min(1, Math.max(0, (x - EQ_PAD.l) / iw)));
-          }}
-          onMouseLeave={() => setHoverX(null)}
-        >
-          {/* recessive grid + axes */}
-          {[0, 0.25, 0.5, 0.75, 1].map((y) => (
-            <g key={y}>
-              <line
-                x1={EQ_PAD.l}
-                x2={EQ_W - EQ_PAD.r}
-                y1={sy(y)}
-                y2={sy(y)}
-                stroke="var(--color-line)"
-                strokeDasharray={y === 0.5 ? "3 3" : undefined}
-              />
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="relative flex-1 min-w-[240px]">
+          <svg
+            viewBox={`0 0 ${EQ_W} ${EQ_H}`}
+            className="w-full h-auto select-none"
+            role="img"
+            aria-label={`Equity distribution. ${series
+              .map(
+                (s) =>
+                  `${s.name}: average ${pct(s.curve.avg)}, ${pct(s.curve.nuts)} of range above 80%`,
+              )
+              .join("; ")}.`}
+            onMouseMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              const x = ((e.clientX - r.left) / r.width) * EQ_W;
+              setHoverX(Math.min(1, Math.max(0, (x - EQ_PAD.l) / iw)));
+            }}
+            onMouseLeave={() => setHoverX(null)}
+          >
+            {/* recessive grid + axes */}
+            {[0, 0.25, 0.5, 0.75, 1].map((y) => (
+              <g key={y}>
+                <line
+                  x1={EQ_PAD.l}
+                  x2={EQ_W - EQ_PAD.r}
+                  y1={sy(y)}
+                  y2={sy(y)}
+                  stroke="var(--color-line)"
+                  strokeDasharray={y === 0.5 ? "3 3" : undefined}
+                />
+                <text
+                  x={EQ_PAD.l - 4}
+                  y={sy(y) + 3}
+                  textAnchor="end"
+                  fontSize="8"
+                  fill="var(--color-ink-3)"
+                >
+                  {y * 100}%
+                </text>
+              </g>
+            ))}
+            {[0, 0.5, 1].map((x) => (
               <text
-                x={EQ_PAD.l - 4}
-                y={sy(y) + 3}
-                textAnchor="end"
+                key={x}
+                x={sx(x)}
+                y={EQ_H - 5}
+                textAnchor={x === 0 ? "start" : x === 1 ? "end" : "middle"}
                 fontSize="8"
                 fill="var(--color-ink-3)"
               >
-                {y * 100}%
+                {x === 0 ? "weakest" : x === 1 ? "strongest" : "50% of range"}
               </text>
-            </g>
-          ))}
-          {[0, 0.5, 1].map((x) => (
-            <text
-              key={x}
-              x={sx(x)}
-              y={EQ_H - 5}
-              textAnchor={x === 0 ? "start" : x === 1 ? "end" : "middle"}
-              fontSize="8"
-              fill="var(--color-ink-3)"
-            >
-              {x === 0 ? "weakest" : x === 1 ? "strongest" : "50% of range"}
-            </text>
-          ))}
-          {series.map((s) => (
-            <polyline
-              key={s.name}
-              fill="none"
-              stroke={s.color}
-              strokeWidth="2"
-              strokeLinejoin="round"
-              points={s.curve.points
-                .map((pt) => `${sx(pt.x)},${sy(pt.y)}`)
-                .join(" ")}
-            />
-          ))}
-          {hoverX !== null && (
-            <g>
-              <line
-                x1={sx(hoverX)}
-                x2={sx(hoverX)}
-                y1={EQ_PAD.t}
-                y2={EQ_PAD.t + ih}
-                stroke="var(--color-ink-3)"
-              />
-              {series.map((s) => {
-                const pt = pointAt(s.curve, hoverX);
-                return pt ? (
-                  <circle
-                    key={s.name}
-                    cx={sx(pt.x)}
-                    cy={sy(pt.y)}
-                    r="3.5"
-                    fill={s.color}
-                    stroke="var(--color-surface-1)"
-                    strokeWidth="2"
-                  />
-                ) : null;
-              })}
-            </g>
-          )}
-        </svg>
-        {hoverX !== null && (
-          <div
-            className="pointer-events-none absolute top-1 rounded-chip border border-line-strong bg-surface-2 px-2 py-1 text-[11px] shadow-lg"
-            style={
-              // anchor to the crosshair, which sits inside the plot padding
-              hoverX > 0.6
-                ? { right: `${(1 - sx(hoverX) / EQ_W) * 100}%` }
-                : { left: `${(sx(hoverX) / EQ_W) * 100}%` }
-            }
-          >
-            <div className="text-ink-3 font-mono">
-              stronger than {(hoverX * 100).toFixed(0)}% of range
-            </div>
+            ))}
             {series.map((s) => (
-              <div key={s.name} className="flex items-center gap-1.5">
+              <polyline
+                key={s.name}
+                fill="none"
+                stroke={s.color}
+                strokeWidth="2"
+                strokeLinejoin="round"
+                points={s.curve.points
+                  .map((pt) => `${sx(pt.x)},${sy(pt.y)}`)
+                  .join(" ")}
+              />
+            ))}
+            {hoverX !== null && (
+              <g>
+                <line
+                  x1={sx(hoverX)}
+                  x2={sx(hoverX)}
+                  y1={EQ_PAD.t}
+                  y2={EQ_PAD.t + ih}
+                  stroke="var(--color-ink-3)"
+                />
+                {series.map((s) => {
+                  const pt = pointAt(s.curve, hoverX);
+                  return pt ? (
+                    <circle
+                      key={s.name}
+                      cx={sx(pt.x)}
+                      cy={sy(pt.y)}
+                      r="3.5"
+                      fill={s.color}
+                      stroke="var(--color-surface-1)"
+                      strokeWidth="2"
+                    />
+                  ) : null;
+                })}
+              </g>
+            )}
+          </svg>
+          {hoverX !== null && (
+            <div
+              className="pointer-events-none absolute top-1 rounded-chip border border-line-strong bg-surface-2 px-2 py-1 text-[11px] shadow-lg"
+              style={
+                // anchor to the crosshair, which sits inside the plot padding
+                hoverX > 0.6
+                  ? { right: `${(1 - sx(hoverX) / EQ_W) * 100}%` }
+                  : { left: `${(sx(hoverX) / EQ_W) * 100}%` }
+              }
+            >
+              <div className="text-ink-3 font-mono">
+                stronger than {(hoverX * 100).toFixed(0)}% of range
+              </div>
+              {series.map((s) => (
+                <div key={s.name} className="flex items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className="w-2 h-0.5"
+                    style={{ background: s.color }}
+                  />
+                  <span className="text-ink">{s.name}</span>
+                  {(() => {
+                    const pt = pointAt(s.curve, hoverX);
+                    return pt ? (
+                      <>
+                        <span className="font-mono font-semibold text-ink">
+                          {prettyHand(pt.hand)}
+                        </span>
+                        <span className="font-mono tabular-nums text-ink-2">
+                          {pct(pt.y)}
+                        </span>
+                      </>
+                    ) : null;
+                  })()}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {series.some((s) => s.stats) && <RangeStatsTable series={series} />}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * EV, equity, EQR and combos per player, as solvers show them beside the
+ * equity chart. EV and EQR need per-hand EVs, which library flops don't
+ * store, and a street that has ended has no decision node: those show a
+ * dash.
+ */
+function RangeStatsTable({ series }: { series: EquitySeries[] }) {
+  const dash = (
+    <span
+      className="text-ink-3"
+      title="EVs need per-hand details: browser-solved streets have them at each decision. Library flops store strategies only."
+    >
+      —
+    </span>
+  );
+  const rows: [string, (s: EquitySeries) => ReactNode][] = [
+    [
+      "EV",
+      (s) => (s.stats?.ev !== undefined ? `${s.stats.ev.toFixed(2)} bb` : dash),
+    ],
+    [
+      "Equity",
+      (s) => `${(((s.stats?.equity ?? s.curve.avg) || 0) * 100).toFixed(1)}%`,
+    ],
+    [
+      "EQR",
+      (s) =>
+        s.stats?.eqr !== undefined
+          ? `${(s.stats.eqr * 100).toFixed(0)}%`
+          : dash,
+    ],
+    ["Combos", (s) => (s.stats ? s.stats.combos.toFixed(1) : dash)],
+  ];
+  return (
+    <table
+      className="w-[190px] shrink-0 text-[11px] font-mono tabular-nums"
+      aria-label="Range stats"
+    >
+      <thead>
+        <tr>
+          <th className="sr-only">Stat</th>
+          {series.map((s) => (
+            <th
+              key={s.name}
+              scope="col"
+              className="pb-1 text-right font-semibold text-ink"
+            >
+              <span className="inline-flex items-center gap-1">
                 <span
                   aria-hidden
                   className="w-2 h-0.5"
                   style={{ background: s.color }}
                 />
-                <span className="text-ink">{s.name}</span>
-                {(() => {
-                  const pt = pointAt(s.curve, hoverX);
-                  return pt ? (
-                    <>
-                      <span className="font-mono font-semibold text-ink">
-                        {prettyHand(pt.hand)}
-                      </span>
-                      <span className="font-mono tabular-nums text-ink-2">
-                        {pct(pt.y)}
-                      </span>
-                    </>
-                  ) : null;
-                })()}
-              </div>
+                {s.name}
+                {s.role && (
+                  <span className="font-normal text-ink-3">{s.role}</span>
+                )}
+              </span>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([label, cell]) => (
+          <tr key={label} className="border-t border-line">
+            <th
+              scope="row"
+              className="py-1 pr-2 text-left font-sans font-normal text-ink-3"
+            >
+              {label}
+            </th>
+            {series.map((s) => (
+              <td key={s.name} className="py-1 text-right text-ink">
+                {cell(s)}
+              </td>
             ))}
-          </div>
-        )}
-      </div>
-    </div>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
