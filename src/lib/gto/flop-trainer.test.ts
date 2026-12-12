@@ -12,7 +12,7 @@ const s = indexSolution(
     fs.readFileSync(
       path.join(
         __dirname,
-        "../../../public/data/postflop/BTN-r2.5_BB-c/Kh7d2c.json",
+        "../../../public/data/postflop/BTN-r2.5_BB-c/Kc7d2h.json",
       ),
       "utf8",
     ),
