@@ -6,7 +6,8 @@ Usage:
 
 For each (spot, flop) it runs the native solver on the spot's preflop ranges
 and writes public/data/postflop/<spot>/<flop>.json with every flop decision:
-per-hand strategies (3 decimals), each player's starting weights, the
+per-hand strategies (3 decimals) with both players' per-hand EVs and
+equities at each decision, each player's starting weights, the
 measured exploitability, and the game it was solved in (`game`, `game_hash`:
 see poker_solver/game.py) with the solver version. Files are written as each solve finishes, and an
 index.json lists everything available. Existing files are skipped unless
@@ -45,6 +46,11 @@ OUT = ROOT.parent / "public/data/postflop"
 
 def _r(x, nd=3):
     return [round(float(v), nd) for v in x]
+
+
+def _rn(x, nd=3):
+    """As _r, keeping nulls (hands that can't be at a node)."""
+    return [None if v is None else round(float(v), nd) for v in x]
 
 
 def _entry(d: dict) -> dict:
@@ -97,6 +103,7 @@ def solve(spot: dict, flop: str, iters: int, tree: dict, preflop_config: dict, c
     res = native.solve(
         flop, ranges, spot["pot"], spot["stack"], iters, tree,
         report_every=max(iters // 6, 1), verbose=True, compress=compress,
+        node_details=True,
     )
     last = res["exploitability"][-1]
     hands = [[f"{card_str(COMBOS[c][0])}{card_str(COMBOS[c][1])}" for c in hs] for hs in res["hands"]]
@@ -121,6 +128,10 @@ def solve(spot: dict, flop: str, iters: int, tree: dict, preflop_config: dict, c
                 "player": n["player"],
                 "actions": n["actions"],
                 "strategy": [_r(row) for row in n["strategy"]],
+                # per-hand EV (bb, the solver's zero-sum convention) and
+                # equity per player, as browser solves give them
+                "ev": [_rn(row, 2) for row in n["ev"]],
+                "equity": [_rn(row, 3) for row in n["equity"]],
             }
             for n in res["nodes"]
         ],

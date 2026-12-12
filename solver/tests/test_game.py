@@ -70,14 +70,17 @@ def _class_ranges(d: dict) -> tuple[np.ndarray, np.ndarray]:
 def test_backfill_matches_what_a_fresh_build_writes():
     """Backfilling a library file gives the same game as building it from the
     ranges it was solved from (its stored hash), and refuses ranges the file
-    wasn't solved from. The file's own ranges are used: the checked-in
-    preflop solution may have moved on since the library was solved."""
-    f = ROOT.parent / "public/data/postflop/BTN-r2.5_BB-c/Kh7d2c.json"
+    wasn't solved from. The library is solved from the checked-in preflop
+    solution, so its ranges are used (the file's weights are rounded to 4
+    decimals, too coarse to rebuild the hash from)."""
+    f = ROOT.parent / "public/data/postflop/BTN-r2.5_BB-c/Kc7d2h.json"
     d = json.loads(f.read_text())
     stored = d.pop("game_hash")
     d.pop("game", None)
     d.pop("solver", None)
-    ranges = _class_ranges(d)
+    src = next(s for s in PREFLOP["spots"] if s["id"] == d["spot"]["id"])
+    ranges = (np.array(src["ranges"]["oop"]), np.array(src["ranges"]["ip"]))
+    assert np.allclose(ranges, _class_ranges(d), atol=1e-4)
     assert solved_from(d, ranges)
     assert not solved_from(d, (ranges[0], ranges[1] * 0.9))
     spot = next(s for s in PREFLOP["spots"] if s["id"] == d["spot"]["id"])

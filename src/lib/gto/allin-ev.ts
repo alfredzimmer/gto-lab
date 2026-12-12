@@ -1,9 +1,10 @@
 /**
  * Exact range EVs once nothing is left to decide but calling an all-in.
  *
- * Library flops store strategies only, so most nodes have no EVs. But when a
- * player faces an all-in (or the all-in has been called), the rest is a
- * runout: every hand's EV follows from its equity and the call frequencies.
+ * When a player faces an all-in (or the all-in has been called), the rest
+ * is a runout: every hand's EV follows from its equity and the call
+ * frequencies. This fills EVs where the solve has none: after the all-in
+ * is called (no decision node), and in files solved without node EVs.
  *
  * EVs use the same convention as rangeStats: the expected share of the
  * current pot, in bb (fold = 0; the pot counts the chips already in).

@@ -960,9 +960,9 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
 /**
  * EV, equity, EQR, nut share and combos per player, as solvers show them
  * under the equity chart; the column heads double as the chart's legend.
- * EV and EQR need per-hand EVs: browser-solved streets have them, and so
- * does any point where only an all-in call is left. Library flops store
- * strategies only, so elsewhere on them those show a dash.
+ * EV and EQR come from the decision node's per-hand EVs (library and
+ * browser solves both store them), or are exact where only an all-in call
+ * is left. Between streets there is no decision node: those show a dash.
  */
 function RangeStatsTable({ series }: { series: EquitySeries[] }) {
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
@@ -1047,9 +1047,8 @@ function RangeStatsTable({ series }: { series: EquitySeries[] }) {
       </table>
       {noEv && (
         <p className="mt-1.5 text-[10px] leading-snug text-ink-3">
-          No EV here: precomputed flops store strategies only. EVs show on turns
-          and rivers (solved in your browser), on flops you solve, and once a
-          player is all-in.
+          No EV between streets: EVs come from the next decision. Deal the next
+          card to see them.
         </p>
       )}
     </div>
