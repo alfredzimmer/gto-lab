@@ -1,8 +1,8 @@
 /**
  * Flop trainer: a decision on a library flop (precomputed, loads instantly)
  * and a hand from the range that reaches it, graded by the solution's
- * frequencies (trainer.ts `grade`). Library flops store strategies only, so
- * there's no EV-loss grading here.
+ * frequencies (trainer.ts `grade`). Library nodes store each hand's EV at
+ * the node, not per action, so there's no EV-loss grading here.
  */
 
 import {

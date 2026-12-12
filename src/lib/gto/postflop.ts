@@ -26,7 +26,7 @@ export interface PostflopNode {
   /** strategy[action][hand], hands as in `hands[player]` */
   strategy: number[][];
   /**
-   * Browser-solved streets only: ev[player][hand] in the solver's zero-sum
+   * ev[player][hand] in the solver's zero-sum
    * convention (relative to owning half the street's starting pot plus
    * what you've put in this street), and equity[player][hand] 0..1 vs the
    * opponent's range here. null where the hand can't be here.
@@ -402,7 +402,7 @@ export { fmt };
 export interface RangeStats {
   /** weighted combos in the range here */
   combos: number;
-  /** expected share of the current pot in bb (browser-solved streets) */
+  /** expected share of the current pot in bb (at decision nodes) */
   ev?: number;
   /** average equity vs the opponent's range here, 0..1 (same) */
   equity?: number;
@@ -413,8 +413,8 @@ export interface RangeStats {
 /**
  * Each player's range summary at a point of the line, as solvers show it:
  * combos, EV as the expected share of the current pot, equity, and equity
- * realization. EV and equity need the node's per-hand details, which only
- * browser-solved streets have; `node` is the decision node there (null at
+ * realization. EV and equity need the node's per-hand details (library and
+ * browser solves store them); `node` is the decision node there (null at
  * the end of a street).
  */
 export function rangeStats(

@@ -44,9 +44,14 @@ test("deals come from the acting player's range there", () => {
     if (!d) throw new Error("no deal");
     const reach = reachAlong(s, d.spot.tokens)[d.spot.node.player];
     expect(reach[d.hand]).toBeGreaterThanOrEqual(1e-3);
-    const g = grade(d.spot.node, d.hand, d.spot.node.actions[0]);
+    // As FlopTrainer does: node EVs are per player, not per action.
+    const g = grade(
+      { ...d.spot.node, ev: undefined },
+      d.hand,
+      d.spot.node.actions[0],
+    );
     expect(g.mix.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 2);
-    expect(g.evLoss).toBeUndefined(); // library flops have no EVs
+    expect(g.evLoss).toBeUndefined();
   }
 });
 

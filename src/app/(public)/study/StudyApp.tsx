@@ -1428,7 +1428,8 @@ function byCombo(hands: number[], values: number[]): number[] {
 
 /**
  * Exact range EVs where only an all-in call is left: facing an all-in, or
- * after it is called. Library flops store no EVs, but a runout needs none.
+ * after it is called. Covers points with no decision node (and files
+ * solved without node EVs): a runout needs no solve.
  * Facing a shove it needs one more equity pass: the shover vs the calls.
  */
 async function allInEvs(
