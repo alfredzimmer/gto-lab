@@ -786,6 +786,28 @@ const EQ_H = 150;
 const EQ_PAD = { l: 30, r: 8, t: 8, b: 18 };
 
 /**
+ * The curve as steps: each hand holds its equity across its share of the
+ * range, starting from the weakest at x = 0. (Joining points instead would
+ * start a range of a few heavy hands mid-chart.)
+ */
+function stepPath(
+  curve: EquityCurve,
+  sx: (x: number) => number,
+  sy: (y: number) => number,
+): string {
+  const p = curve.points;
+  if (!p.length) return "";
+  let d = `M${sx(0)},${sy(p[0].y)}`;
+  let prevY = p[0].y;
+  for (const pt of p) {
+    if (pt.y !== prevY) d += `V${sy(pt.y)}`;
+    d += `H${sx(pt.x)}`;
+    prevY = pt.y;
+  }
+  return d;
+}
+
+/**
  * Two equity distribution curves (one per player): each range's hands sorted
  * weakest (left) to strongest (right), x = share of range, y = equity vs the
  * other range. Higher curve = range advantage; a higher right end = nuts
@@ -800,30 +822,9 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
   const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
 
   return (
-    <div className="px-3 pb-2">
-      <div className="flex flex-wrap gap-x-4 gap-y-1 py-2">
-        {series.map((s) => (
-          <span
-            key={s.name}
-            className="flex items-center gap-1.5 text-[11px] text-ink-2"
-          >
-            <span
-              aria-hidden
-              className="w-3 h-0.5 rounded-full"
-              style={{ background: s.color }}
-            />
-            <span className="font-semibold text-ink">{s.name}</span>
-            <span className="font-mono tabular-nums">
-              avg {pct(s.curve.avg)}
-            </span>
-            <span className="font-mono tabular-nums text-ink-3">
-              · nuts {pct(s.curve.nuts)}
-            </span>
-          </span>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-start gap-3">
-        <div className="relative flex-1 min-w-[240px]">
+    <div className="px-3 pt-2 pb-3 flex flex-col gap-2">
+      <div>
+        <div className="relative">
           <svg
             viewBox={`0 0 ${EQ_W} ${EQ_H}`}
             className="w-full h-auto select-none"
@@ -876,15 +877,13 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
               </text>
             ))}
             {series.map((s) => (
-              <polyline
+              <path
                 key={s.name}
                 fill="none"
                 stroke={s.color}
                 strokeWidth="2"
                 strokeLinejoin="round"
-                points={s.curve.points
-                  .map((pt) => `${sx(pt.x)},${sy(pt.y)}`)
-                  .join(" ")}
+                d={stepPath(s.curve, sx, sy)}
               />
             ))}
             {hoverX !== null && (
@@ -952,92 +951,108 @@ export function EquityChart({ series }: { series: EquitySeries[] }) {
             </div>
           )}
         </div>
-        {series.some((s) => s.stats) && <RangeStatsTable series={series} />}
       </div>
+      <RangeStatsTable series={series} />
     </div>
   );
 }
 
 /**
- * EV, equity, EQR and combos per player, as solvers show them beside the
- * equity chart. EV and EQR need per-hand EVs, which library flops don't
- * store, and a street that has ended has no decision node: those show a
- * dash.
+ * EV, equity, EQR, nut share and combos per player, as solvers show them
+ * under the equity chart; the column heads double as the chart's legend.
+ * EV and EQR need per-hand EVs: browser-solved streets have them, and so
+ * does any point where only an all-in call is left. Library flops store
+ * strategies only, so elsewhere on them those show a dash.
  */
 function RangeStatsTable({ series }: { series: EquitySeries[] }) {
-  const dash = (
-    <span
-      className="text-ink-3"
-      title="EVs need per-hand details: browser-solved streets have them at each decision. Library flops store strategies only."
-    >
-      —
-    </span>
-  );
-  const rows: [string, (s: EquitySeries) => ReactNode][] = [
+  const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+  const dash = <span className="text-ink-3">—</span>;
+  const combos = (n: number) =>
+    n >= 10 ? n.toFixed(0) : n >= 0.1 ? n.toFixed(1) : n > 0 ? "<0.1" : "0";
+  const rows: [string, string, (s: EquitySeries) => ReactNode][] = [
     [
       "EV",
+      "Expected share of the current pot",
       (s) => (s.stats?.ev !== undefined ? `${s.stats.ev.toFixed(2)} bb` : dash),
     ],
     [
       "Equity",
-      (s) => `${(((s.stats?.equity ?? s.curve.avg) || 0) * 100).toFixed(1)}%`,
+      "Average equity vs the other range",
+      (s) => pct(s.stats?.equity ?? s.curve.avg),
     ],
     [
       "EQR",
+      "Equity realization: EV / (equity × pot)",
       (s) =>
-        s.stats?.eqr !== undefined
+        s.stats?.eqr !== undefined && Number.isFinite(s.stats.eqr)
           ? `${(s.stats.eqr * 100).toFixed(0)}%`
           : dash,
     ],
-    ["Combos", (s) => (s.stats ? s.stats.combos.toFixed(1) : dash)],
+    ["Nuts", "Share of the range with 80%+ equity", (s) => pct(s.curve.nuts)],
+    [
+      "Combos",
+      "Weighted combos in the range here",
+      (s) => (s.stats ? combos(s.stats.combos) : dash),
+    ],
   ];
+  const noEv = series.some((s) => s.stats?.ev === undefined);
   return (
-    <table
-      className="w-[190px] shrink-0 text-[11px] font-mono tabular-nums"
-      aria-label="Range stats"
-    >
-      <thead>
-        <tr>
-          <th className="sr-only">Stat</th>
-          {series.map((s) => (
-            <th
-              key={s.name}
-              scope="col"
-              className="pb-1 text-right font-semibold text-ink"
-            >
-              <span className="inline-flex items-center gap-1">
-                <span
-                  aria-hidden
-                  className="w-2 h-0.5"
-                  style={{ background: s.color }}
-                />
-                {s.name}
-                {s.role && (
-                  <span className="font-normal text-ink-3">{s.role}</span>
-                )}
-              </span>
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map(([label, cell]) => (
-          <tr key={label} className="border-t border-line">
-            <th
-              scope="row"
-              className="py-1 pr-2 text-left font-sans font-normal text-ink-3"
-            >
-              {label}
-            </th>
+    <div>
+      <table
+        className="w-full text-[11px] font-mono tabular-nums"
+        aria-label="Range stats"
+      >
+        <thead>
+          <tr>
+            <th className="sr-only">Stat</th>
             {series.map((s) => (
-              <td key={s.name} className="py-1 text-right text-ink">
-                {cell(s)}
-              </td>
+              <th
+                key={s.name}
+                scope="col"
+                className="pb-1.5 text-right font-semibold text-ink"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className="w-3 h-0.5 rounded-full"
+                    style={{ background: s.color }}
+                  />
+                  {s.name}
+                  {s.role && (
+                    <span className="font-normal text-ink-3">{s.role}</span>
+                  )}
+                </span>
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map(([label, hint, cell]) => (
+            <tr key={label} className="border-t border-line">
+              <th
+                scope="row"
+                title={hint}
+                className="py-1 pr-2 text-left font-sans font-normal text-ink-3"
+              >
+                {label}
+              </th>
+              {series.map((s) => (
+                <td key={s.name} className="py-1 text-right text-ink w-[38%]">
+                  {cell(s)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {noEv && (
+        <p className="mt-1.5 text-[10px] leading-snug text-ink-3">
+          No EV here: precomputed flops store strategies only. EVs show on turns
+          and rivers (solved in your browser), on flops you solve, and once a
+          player is all-in.
+        </p>
+      )}
+    </div>
   );
 }
 
