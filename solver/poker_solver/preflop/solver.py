@@ -212,13 +212,18 @@ class PreflopSolver:
 
     def action_values(self, node: Decision, reach: list[np.ndarray]) -> np.ndarray:
         """EV (bb, net for the hand, blinds included) of each action at
-        `node` per class of the acting player, everyone playing the average
-        strategy afterwards. `reach`: every player's own reach at the node
-        (see reaches). Counterfactual values divided by the class's
-        counterfactual reach; nan where the class never meets this node
-        (e.g. opponents' ranges block it entirely)."""
+        `node` per class of the acting player: opponents play the average
+        strategy afterwards, and the actor plays its best response. A class
+        that never takes an action has no average strategy after it (it is
+        uniform there), so following it would score, e.g., a folded hand's
+        open as if it then 4-bet a third of the time; for classes that do
+        take the action, the best response and the average strategy agree.
+        `reach`: every player's own reach at the node (see reaches).
+        Counterfactual values divided by the class's counterfactual reach;
+        nan where the class never meets this node (e.g. opponents' ranges
+        block it entirely)."""
         p = node.player
-        cf = np.array([self._value(child, p, reach, False) for child in node.children])
+        cf = np.array([self._value(child, p, reach, True) for child in node.children])
         norm = self._value(node, p, reach, False, unit=True)
         with np.errstate(invalid="ignore", divide="ignore"):
             return np.where(norm > 1e-15, cf / norm, np.nan)

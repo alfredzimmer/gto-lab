@@ -255,3 +255,22 @@ def test_action_values_are_bb_evs_consistent_with_the_game_value():
     want = s.values()[p]
     got = float(((sigma * ev).sum(axis=0) * PRIOR).sum() / PRIOR.sum())
     np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-9)
+
+
+def test_action_values_score_untaken_actions_by_best_play_after(six_max):
+    """A class that never takes an action has a uniform (meaningless)
+    average strategy after it. Its EV must assume it plays well there: at
+    a converged first-in decision, folded hands' opens score near zero at
+    the margin instead of ~-0.3 bb from 4-betting junk a third of the time,
+    and no action beats the class's own mix by more than solver noise."""
+    s = six_max
+    node = s.root
+    while s.cfg.positions[node.player] != "BTN":
+        node = node.children[0]
+    ev = s.action_values(node, s.reaches()[id(node)])
+    sigma = s.average_strategy(node)
+    mix = (sigma * ev).sum(axis=0)
+    assert (ev.max(axis=0) - mix).max() < 0.05
+    folded = sigma[0] > 0.99
+    # The best folded hand's open is close to break-even (fold = 0).
+    assert ev[1][folded].max() > -0.05
