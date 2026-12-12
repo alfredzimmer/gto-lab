@@ -73,6 +73,11 @@ import {
 } from "@/components/study/FlopDialogs";
 import { type EquityCurve, equityCurve } from "@/lib/gto/equity-chart";
 import {
+  type AllInStats,
+  calledAllInStats,
+  facingAllInStats,
+} from "@/lib/gto/allin-ev";
+import {
   type EquityOutput,
   SolveCancelled,
   type SolvePlan,
@@ -112,6 +117,8 @@ const FLOP_TARGET = 0.5;
 /** Equity chart series colours: validated with the dataviz palette checker
  * (dark surface #0f1a1f: lightness band, CVD ΔE 13.1, contrast >= 3:1). */
 const EQ_COLORS = ["#cf7a33", "#2fa999"] as const; // OOP, IP
+/** A postflop range under this many combos gets a rare-line warning. */
+const RARE_COMBOS = 0.5;
 /** Single "in range" action for range-only grids. Muted mint: presence, not an action. */
 const PRESENCE: GridAction = {
   token: "in",
@@ -615,6 +622,8 @@ export default function StudyApp() {
   const [equity, setEquity] = useState<{
     key: string;
     curves?: [EquityCurve, EquityCurve];
+    /** exact EVs when only an all-in call is left (allin-ev.ts) */
+    allIn?: [AllInStats | undefined, AllInStats | undefined];
     error?: string;
   } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: cur and sReach are captured with equityKey, which encodes the line
@@ -642,7 +651,7 @@ export default function StudyApp() {
       oop: weights[0],
       ip: weights[1],
     })
-      .then((out: EquityOutput) => {
+      .then(async (out: EquityOutput) => {
         if (stale) return;
         const curves = [0, 1].map((p) =>
           equityCurve(out.hands[p], out.equity[p], weights[p], (c) =>
@@ -650,6 +659,8 @@ export default function StudyApp() {
           ),
         ) as [EquityCurve, EquityCurve];
         setEquity({ key: equityKey, curves });
+        const allIn = await allInEvs(cur, weights as [number[], number[]], out);
+        if (!stale && allIn) setEquity({ key: equityKey, curves, allIn });
       })
       .catch((e) => {
         if (stale || e instanceof SolveCancelled) return;
@@ -1122,7 +1133,12 @@ export default function StudyApp() {
       : spot
         ? spot.stack
         : null;
-  const toCall = phase === "pre" && pNode ? toCallAt(tree, pre, pNode) : 0;
+  const toCall =
+    phase === "pre" && pNode
+      ? toCallAt(tree, pre, pNode)
+      : sNode
+        ? Math.max(...sc) - sc[sNode.player]
+        : 0;
   const freq =
     pre.length > 0 && pReach ? lineFrequency(tree, pre, pReach) : null;
   const street =
@@ -1144,6 +1160,13 @@ export default function StudyApp() {
           )
           .join(" ")
       : null;
+  // A postflop line one player reaches with almost no hands.
+  const rareSide =
+    phase === "post" && !solving && sStats
+      ? (([0, 1] as const)
+          .map((p) => ({ p, combos: sStats[p].combos }))
+          .find((x) => x.combos < RARE_COMBOS) ?? null)
+      : null;
   let notice: { text: string; warn?: boolean } | null = null;
   if (pDecision && !pDecision.trained)
     notice = {
@@ -1160,6 +1183,11 @@ export default function StudyApp() {
     notice = { text: "All-in and called preflop — showdown." };
   else if (pState.kind === "unknown")
     notice = { text: "This line isn't in the exported solution." };
+  else if (rareSide !== null)
+    notice = {
+      text: `Rare line: ${posNames[rareSide.p]} gets here with ${rareSide.combos < 0.1 ? "under 0.1" : rareSide.combos.toFixed(1)} combos, so the solver almost never plays it. The strategy rests on little data, and ${posNames[rareSide.p]}'s equity curve is just a few hands.`,
+      warn: true,
+    };
   else if (phase === "post" && !solving && sState?.kind === "fold")
     notice = { text: `${posNames[sState.winner]} wins the pot.` };
   else if (
@@ -1181,19 +1209,23 @@ export default function StudyApp() {
   return (
     <div className="h-[calc(100dvh-var(--header-h))] flex flex-col bg-line gap-px">
       {/* Market-style header */}
-      <div className="shrink-0 bg-surface-1 h-14 px-4 flex items-center gap-7">
-        <div className="flex flex-col leading-tight">
+      <div className="shrink-0 bg-surface-1 h-14 px-4 flex items-center gap-5 xl:gap-7 whitespace-nowrap">
+        <div className="hidden xl:flex flex-col leading-tight">
           <span className="text-[15px] font-semibold text-ink">6-max Cash</span>
           <Label>100bb · NL Hold&apos;em</Label>
         </div>
         <Stat label="Street" value={street} />
         <Stat label="Pot" value={`${fmt(pot)} bb`} />
         {stack !== null && (
-          <Stat label="Eff. stack" value={`${fmt(stack)} bb`} />
+          <Stat
+            label="Eff. stack"
+            value={stack > 1e-9 ? `${fmt(stack)} bb` : "All-in"}
+          />
         )}
-        {toCall > 0 && pNode?.actions.includes("c") && (
-          <Stat label="To call" value={`${fmt(toCall)} bb`} />
-        )}
+        {toCall > 0 &&
+          (pNode?.actions.includes("c") || sNode?.actions.includes("c")) && (
+            <Stat label="To call" value={`${fmt(toCall)} bb`} />
+          )}
         {freq !== null && freq > 0 && (
           <Stat
             label="Line freq"
@@ -1222,7 +1254,7 @@ export default function StudyApp() {
             onPick={goToSpot}
           />
           <span className="w-px h-5 bg-line mx-2" />
-          <Label className="mr-1">Start</Label>
+          <Label className="mr-1 hidden xl:inline">Start</Label>
           {openers.map((p, i) => (
             <button
               key={p}
@@ -1325,7 +1357,10 @@ export default function StudyApp() {
                       name: posNames[p],
                       color: EQ_COLORS[p],
                       curve,
-                      stats: sStats?.[p],
+                      stats: sStats?.[p] && {
+                        ...sStats[p],
+                        ...(sStats[p].ev === undefined && equity.allIn?.[p]),
+                      },
                       role: p === 0 ? "OOP" : "IP",
                     })),
                   }
@@ -1382,6 +1417,65 @@ export default function StudyApp() {
   );
 }
 
+/** Per-combo (1326) array from the equity worker's per-hand output. */
+function byCombo(hands: number[], values: number[]): number[] {
+  const a = new Array(1326).fill(Number.NaN);
+  hands.forEach((c, k) => {
+    a[c] = values[k];
+  });
+  return a;
+}
+
+/**
+ * Exact range EVs where only an all-in call is left: facing an all-in, or
+ * after it is called. Library flops store no EVs, but a runout needs none.
+ * Facing a shove it needs one more equity pass: the shover vs the calls.
+ */
+async function allInEvs(
+  cur: { sol: IndexedSolution; tokens: string[] },
+  weights: [number[], number[]],
+  out: EquityOutput,
+): Promise<[AllInStats | undefined, AllInStats | undefined] | null> {
+  const s = cur.sol;
+  const c = streetContrib(s, cur.tokens);
+  const stack = s.sol.spot.stack;
+  if (Math.max(...c) < stack - 1e-9) return null;
+  const pot = s.sol.spot.pot + c[0] + c[1];
+  const equity = [0, 1].map((p) => byCombo(out.hands[p], out.equity[p])) as [
+    number[],
+    number[],
+  ];
+  const state = postState(s, cur.tokens);
+  if (state.kind === "street-over")
+    return calledAllInStats(pot, weights, equity);
+  if (state.kind !== "decision") return null;
+  const node = state.node;
+  const k = node.actions.indexOf("c");
+  if (k < 0) return null;
+  const caller = node.player as 0 | 1;
+  const callProb = new Array(1326).fill(0);
+  s.sol.hands[caller].forEach((h, i) => {
+    callProb[comboIndex(cardInt(h.slice(0, 2)), cardInt(h.slice(2, 4)))] =
+      node.strategy[k][i];
+  });
+  const calls = weights[caller].map((w, i) => w * callProb[i]);
+  const vs = await rangeEquityInBrowser({
+    board: s.sol.flop,
+    oop: caller === 0 ? calls : weights[0],
+    ip: caller === 1 ? calls : weights[1],
+  });
+  const shover = 1 - caller;
+  return facingAllInStats({
+    pot,
+    toCall: Math.max(...c) - c[caller],
+    caller,
+    weights,
+    callProb,
+    equity,
+    shoverVsCalls: byCombo(vs.hands[shover], vs.equity[shover]),
+  });
+}
+
 function StudyBody({
   gridTitle,
   gridRight,
@@ -1423,7 +1517,7 @@ function StudyBody({
   return (
     <div className="flex-1 min-h-0 flex gap-px">
       <Panel
-        className="h-full aspect-square shrink-0 max-w-[60%]"
+        className="h-full aspect-square shrink-0 max-w-[min(60%,calc(100%-560px))]"
         title={
           active === null
             ? gridTitle
@@ -1448,7 +1542,7 @@ function StudyBody({
           </p>
         )}
       </Panel>
-      <div className="flex-1 min-w-[300px] max-w-[420px] flex flex-col gap-px min-h-0">
+      <div className="flex-1 min-w-[300px] max-w-[420px] flex flex-col gap-px min-h-0 overflow-y-auto">
         <Panel
           className="shrink-0"
           title="Strategy"
@@ -1491,7 +1585,7 @@ function StudyBody({
         </Panel>
       </div>
       <Panel
-        className="flex-1 min-w-[280px]"
+        className="flex-1 min-w-[260px]"
         title={active !== null && !detail ? "Hands" : "Hand"}
       >
         {active !== null && !detail ? (
@@ -1552,11 +1646,11 @@ function SpotPicker({
   }, [spots]);
   return (
     <label className="flex items-center gap-1.5">
-      <Label>Spot</Label>
+      <Label className="hidden xl:inline">Spot</Label>
       <select
         value={value}
         onChange={(e) => e.target.value && onPick(e.target.value)}
-        className="font-mono text-[11px] bg-surface-2 text-ink rounded-chip px-1.5 py-1 max-w-[260px] outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="font-mono text-[11px] bg-surface-2 text-ink rounded-chip px-1.5 py-1 max-w-[180px] xl:max-w-[260px] outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <option value="">Choose a heads-up pot…</option>
         {groups.map((g) => (
